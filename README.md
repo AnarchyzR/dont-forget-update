@@ -111,7 +111,7 @@ Only `GET`-style reads: no upload, no `POST`, no telemetry, no analytics, no acc
 - **The check itself writes nothing else.** The audit skill changes something (a plugin, a tool, `~/.claude.json`) only after your explicit OK, with a backup and instructions to undo. Never `sudo`/admin, never runs code from a repository.
 
 ### No malicious code: do not trust us, check
-The whole plugin is **~1,050 lines of Python (standard library only, no dependency to install)**, one hook file and one skill file. Check it with anything you like, in two minutes:
+The whole plugin is **~1,300 lines of Python (standard library only, no dependency to install)**, one hook file and one skill file. Check it with anything you like, in two minutes:
 
 ```bash
 # expected: nothing
@@ -157,6 +157,9 @@ By default it looks in `~/.claude` (or `$CLAUDE_CONFIG_DIR`), in `~/.claude.json
   "mcp_files":   ["D:/conf/my-mcp.json"],
   "ignore":      ["some-skill-or-plugin"],
   "backup_dir":  "D:/skill-backups",
+  "git_dirs":    ["D:/tools/some-clone"],
+  "claude_desktop": true,
+  "global_tools": true,
   "lang":        "en"
 }
 ```
@@ -189,6 +192,19 @@ metadata:
 
 A `metadata.source` is chosen by the skill's author, so checking it sends a read-only request to the host they named (git over https, or one `GET` when the URL is a `SKILL.md` file on another host).
 
+## MCP servers and git clones
+Every MCP server of every config read (`~/.claude.json`, `.mcp.json`, `mcp_files`, Claude Desktop with `"claude_desktop": true`) shows up in `--report`: up to date, late, or `NOT TRACKED` with the reason. No command found in a config is ever run.
+
+| Started with | Compared with |
+|---|---|
+| `npx`, `bunx`, `pnpm dlx`, `yarn dlx`, `npm exec` with `package@version` (also behind `cmd /c`) | npm registry |
+| `node …/node_modules/<package>/…` | version in its `package.json` vs npm registry (not for `private` or linked packages) |
+| `uvx package==version`, `uvx --from git+https://…@<commit>` | PyPI, or the repository |
+| `<venv>/bin/python -m <module>`, installed from an index | PyPI |
+| `docker`, remote `http`/`sse`, other commands, unpinned versions | `NOT TRACKED`, with the reason |
+
+A folder in a skills directory that has its own `.git` (without `PROVENANCE.txt`), and each folder of `"git_dirs"`, is compared with its `origin`. With local changes, or a git filter of its own (never run by the check), it is reported but not installed automatically; an update is a fast-forward to the audited commit, never a forced reset. `"global_tools": true` adds `npm ls -g` and `pipx list` to `--report` (not at startup).
+
 ## When something goes wrong, you are told
 If an item could not be checked (offline, GitHub limit, private repository, slow git server), the session start says so once: *"3 item(s) could not be checked (…). Details: python check.py --report. Next try in 1 h."* A dead git server costs at most ~11 s at startup (the hook is killed at 20 s); the result is cached (12 h, or 1 h when there were errors).
 
@@ -210,7 +226,7 @@ If an item could not be checked (offline, GitHub limit, private repository, slow
 The other findings are `subprocess` calls (`git`, `gh auth token`, `uv tool list`), "unpinned npx" in example text, and a config file the README tells you to create. What the plugin really reads (including `~/.claude.json`) is listed in [What it reads and writes](#what-it-reads-and-writes). Do not take our word for it: run it and read the lines.
 
 ## Tests
-`python tests/test_config.py` and `python tests/test_lock_sources.py` (offline), `python tests/test_git_remote.py` (needs network for its second half), `python tests/test_uv_build_failure.py` (needs `uv`). **Not tested: Linux and macOS** (no machine available). Paths and processes are written portably, but it has only been run on Windows 11.
+`python tests/test_config.py`, `python tests/test_lock_sources.py` and `python tests/test_mcp_styles.py` (offline), `python tests/test_git_remote.py` (needs network for its second half), `python tests/test_uv_build_failure.py` (needs `uv`). **Not tested: Linux and macOS** (no machine available). Paths and processes are written portably, but it has only been run on Windows 11.
 
 ## Language
 English and French, picked from Claude Code's `language` setting, else your system language. Force one with `DONT_FORGET_UPDATE_LANG=en|fr` or `"lang"` in the config file. Another language? Add a block to the `MSG` table at the top of `scripts/check.py` (about 45 short strings); the audit skill answers in whatever language you speak to Claude.

@@ -1,6 +1,6 @@
 {
   "name": "dont-forget-update",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "At startup, tells you when a GitHub-installed plugin or skill has updates (with the changelog), then audits the diff for malicious code before you accept the update.",
   "author": { "name": "AnarchyzR", "url": "https://github.com/AnarchyzR" },
   "homepage": "https://github.com/AnarchyzR/dont-forget-update",

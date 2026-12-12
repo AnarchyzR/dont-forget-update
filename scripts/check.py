@@ -10,7 +10,9 @@ Sources: plugins/installed_plugins.json + known_marketplaces.json (GitHub or htt
           local copy of Anthropic's catalogue, skills/*/PROVENANCE.txt ("Source : https://<host>/o/r (folder), commit <sha>":
           GitHub, GitLab, Codeberg, any https git server), the lock files of `npx skills` (~/.agents/.skill-lock.json,
           <project>/skills-lock.json), `metadata.source` in SKILL.md, `uv tool list`, MCP servers started with `npx pkg@version`.
-          One row per skill folder: PROVENANCE.txt wins over a lock, a lock over metadata.source.
+          One row per skill folder: PROVENANCE.txt wins over a lock, a lock over a git clone, a clone over metadata.source.
+          MCP servers: npx/bunx/pnpm dlx/yarn dlx/npm exec, node + local node_modules, uvx, python -m in a venv; every
+          other one is listed as NOT TRACKED with the reason. No command found in a config is ever run.
 Optional token: GITHUB_TOKEN, GH_TOKEN or `gh auth token` (60 requests/h without).
 
 WHERE IT LOOKS (default): ~/.agents/skills, $CLAUDE_CONFIG_DIR or ~/.claude (plugins, skills, hooks), ~/.claude.json (MCP servers),
@@ -21,6 +23,9 @@ WHERE IT LOOKS (default): ~/.agents/skills, $CLAUDE_CONFIG_DIR or ~/.claude (plu
    "skills_dirs": ["D:/my-skills"],                # folders holding */PROVENANCE.txt
    "mcp_files": ["D:/conf/my-mcp.json"],           # JSON files with a "mcpServers" key
    "ignore": ["skill-or-plugin-name"],             # items never reported
+   "git_dirs": ["D:/tools/some-clone"],            # other git clones to follow
+   "claude_desktop": true,                         # also read the MCP servers of Claude Desktop
+   "global_tools": true,                           # `npm ls -g` and `pipx list`, in --report only
    "backup_dir": "D:/skill-backups",               # where --backup copies (default: ~/.claude/dont-forget-update-backups)
    "lang": "en"}                                   # "en" or "fr" (default: Claude Code's "language", else the system)
   A missing folder is skipped silently. `--report` lists the folders actually scanned."""
@@ -86,7 +91,14 @@ MSG = {
   "differs": "differs from the source (updated, or edited locally)", "no_url": "no repository URL", "bad_url": "URL refused, only https", "no_commit": "no commit",
   "local": " (modified locally: no automatic install)",
   "localmsg": "Don't forget update: {items} is late but modified locally, no automatic install.",
-  "u_npx": "MCP npx {name}: version not pinned (npx takes the latest, nothing to compare)",
+  "u_mcp": "MCP {name}: {why}",
+  "m_unpinned": "version not pinned ({how} takes the latest, nothing to compare)", "m_by": "launched by {how}, not followed",
+  "m_shell": "launched by {how} -c (the command string is not analysed)", "m_remote": "remote server, updated by its provider",
+  "m_python": "local Python", "m_node": "launched by node, not from a node_modules folder", "m_path": "path refused (relative or \"..\")",
+  "m_pkg": "invalid package name or version", "m_nopkg": "package.json not readable", "m_private": "private or linked package, not compared to the registry",
+  "m_docker_latest": "docker not pinned (no tag or latest)", "m_docker": "docker: comparison not supported",
+  "m_gitpin": "git source not pinned to a commit", "m_empty": "no command and no URL", "server": "server",
+  "git_noorigin": "git clone without a readable origin", "git_url": "git clone: origin refused, only https or GitHub",
   "u_uvbad": "uv tool {name}: unreadable uv receipt",
   "u_uvlocal": "uv tool {name}: local source, ssh/http, or no pinned commit",
   "rl": "GitHub: requests made by THIS PC {src}; {rem}/{lim} left this hour.",
@@ -131,7 +143,14 @@ MSG = {
   "differs": "différent de la source (mis à jour, ou modifié en local)", "no_url": "pas d'URL de dépôt", "bad_url": "URL refusée, seul https est lu", "no_commit": "pas de commit",
   "local": " (modifié localement : pas d'installation automatique)",
   "localmsg": "Don't forget update : {items} en retard mais modifié localement, pas d'installation automatique.",
-  "u_npx": "MCP npx {name} : version non épinglée (npx prend la dernière, rien à comparer)",
+  "u_mcp": "MCP {name} : {why}",
+  "m_unpinned": "version non épinglée ({how} prend la dernière, rien à comparer)", "m_by": "lancé par {how}, non suivi",
+  "m_shell": "lancé par {how} -c (la chaîne n'est pas analysée)", "m_remote": "serveur distant, mis à jour par son fournisseur",
+  "m_python": "python local", "m_node": "lancé par node, hors d'un dossier node_modules", "m_path": "chemin refusé (relatif ou \"..\")",
+  "m_pkg": "nom de paquet ou version invalide", "m_nopkg": "package.json illisible", "m_private": "paquet privé ou lié, pas comparé au registre",
+  "m_docker_latest": "docker non épinglé (sans tag ou latest)", "m_docker": "docker : comparaison non prise en charge",
+  "m_gitpin": "source git non épinglée sur un commit", "m_empty": "ni commande ni URL", "server": "serveur",
+  "git_noorigin": "clone git sans origine lisible", "git_url": "clone git : origine refusée, seul https ou GitHub",
   "u_uvbad": "outil uv {name} : reçu uv illisible",
   "u_uvlocal": "outil uv {name} : source locale, ssh/http, ou sans commit fixé",
   "rl": "GitHub : requêtes faites par CE PC {src} ; il en reste {rem}/{lim} cette heure.",
@@ -553,6 +572,40 @@ def lock_entry(e, project):
     return (repo, h, path, {"check": "tree", "to": ref or "HEAD"}), None
 
 
+def git_local(folder):
+    """A git clone on disk -> what is needed to compare it. Read only; nothing its own config names gets run."""
+    def git(*a):
+        r = _git(["-C", str(folder), *a], timeout=8)
+        return r.stdout.strip() if r.returncode == 0 else None
+    origin, sha = git("remote", "get-url", "origin"), git("rev-parse", "HEAD")
+    if not origin or not sha or not re.fullmatch(r"[0-9a-f]{40}", sha):
+        return None, "git_noorigin"
+    repo = norm_repo(origin)
+    if not repo:
+        return None, "git_url"
+    up = git("rev-parse", "--abbrev-ref", "@{upstream}") or ""
+    branch = up[len("origin/"):] if up.startswith("origin/") else ""
+    # `git status` would run a clean filter defined by the clone itself: then don't ask, and count it as modified
+    scopes = git("config", "--show-scope", "--includes", "--name-only", "--list")
+    risky = scopes is None or re.search(r"^(local|worktree)\s+filter\.", scopes, re.M)
+    dirty = bool(risky) or git("status", "--porcelain", "--ignore-submodules=all") != ""
+    return dict(repo=repo, sha=sha, to=branch if branch and ok_ref(branch) else "HEAD", local=dirty), None
+
+
+def check_clone(folder):
+    try:
+        info, why = git_local(folder)
+    except Exception as e:
+        return dict(status="ERROR", detail=str(e)[:80], url="", commits=[])
+    if why:
+        return dict(status="UNTRACKED", detail=T(why), url="", commits=[])
+    return {**info, **compare(info["repo"], info["sha"], None, info["to"])}
+
+
+def git_dirs():
+    return [d for d in _paths(user_conf().get("git_dirs")) if (d / ".git").exists()]
+
+
 def skill_index():
     """Every skill folder once -> (targets, what cannot be followed)."""
     out, skipped, claimed = [], [], set()
@@ -593,6 +646,12 @@ def skill_index():
                 repo, sha, path, extra = t
                 out.append(("skill", d, repo, sha, path, {**extra, "folder": str(folder), "lock": label, "lock_name": name, "scope": "project" if project else "global"}))
             claimed.update(key(x) for x in here)  # a copy under .claude/skills is the same skill; an unreadable lock entry is not retried below
+    for root in roots:  # git clones, with or without a SKILL.md at their root (a collection of skills has none)
+        for g in sorted(root.glob("*/.git")):
+            d = g.parent
+            if not (d / "PROVENANCE.txt").exists() and key(d) not in claimed:
+                claimed.add(key(d))
+                out.append(("skill", d.name, "", "", None, {"folder": str(d), "check": "clone"}))
     for root in roots:
         for p in sorted(root.glob("*/SKILL.md")):
             d = p.parent
@@ -751,6 +810,11 @@ def targets():
             out.append(("plugin", pid, repo, sha, prefix, {"marketplace": m, "scopes": scopes}))
     for n, repo, sha in uv_tools()[1]:
         out.append(("git-tool", n, repo, sha, None, {}))
+    for d in git_dirs():
+        out.append(("git-clone", _shown(d.resolve().name), "", "", None, {"folder": str(d), "check": "clone"}))
+    for (kind, _, _, _), c in mcp_scan()[0].items():
+        if kind == "uvx-git":
+            out.append(("uvx", c["repo"].rstrip("/").rsplit("/", 1)[-1], c["repo"], c["sha"], None, {"servers": c["servers"]}))
     return out + skill_index()[0]
 
 
@@ -771,7 +835,7 @@ def untracked():
             out.append(T("u_nosha", pid=pid))
     out += skill_index()[1]
     out += uv_tools()[2]
-    out += [T("u_npx", name=n) for n in mcp_npx()[1]]
+    out += [T("u_mcp", name=n, why=why) for n, why in mcp_scan()[1]]
     return out
 
 
@@ -800,31 +864,226 @@ def _pkg_row(kind, name, cur, fetch, url):
     return dict(type=kind, name=name, status="LATE" if late else "UPTODATE", detail=f"{cur} → {last}" if late else "", url=url, commits=[], current=cur, head=last)
 
 
-def mcp_npx():
-    """MCP servers started by npx -> ([(package, pinned version)], [unpinned])."""
-    cfgs = []
-    for f in [claude_json()] + [r / ".mcp.json" for r in project_roots()] + _paths(user_conf().get("mcp_files")):
+NPM_NAME = r"(?:@[A-Za-z0-9~-][\w.~-]*/)?[A-Za-z0-9~-][\w.~-]*"
+NPM_VERSION = r"\d[\w.+-]{0,60}"
+
+
+def _stem(cmd):
+    return re.sub(r"\.(exe|cmd|bat|ps1)$", "", re.split(r"[/\\]", str(cmd))[-1].lower())
+
+
+def _shown(name):  # server names come from files others can write
+    return re.sub(r"[^\w.@+ :/-]", "?", str(name))[:60]
+
+
+def _no(key, **kw):
+    return dict(kind=None, why=T(key, **kw))
+
+
+def _npm_spec(args, how):
+    """Arguments of npx and its equivalents -> the package@version they run."""
+    args, spec = iter(args), None
+    for a in args:
+        if a in ("-p", "--package"):
+            spec = next(args, "")
+            break
+        if a.startswith("--package="):
+            spec = a.split("=", 1)[1]
+            break
+        if a == "--" or a.startswith("-"):
+            continue
+        spec = a
+        break
+    if not spec:
+        return _no("m_unpinned", how=how)
+    m = re.fullmatch(rf"({NPM_NAME})(?:@(.+))?", spec)
+    if not m:
+        return _no("m_pkg")
+    if not m.group(2) or not re.fullmatch(NPM_VERSION, m.group(2)):
+        return _no("m_unpinned", how=how)
+    return dict(kind="npm-mcp", name=m.group(1), current=m.group(2))
+
+
+def _uvx_spec(args):
+    valued = {"--python", "-p", "--with", "--index-url", "--extra-index-url", "--index", "--with-editable", "--with-requirements"}
+    args, spec = iter(args), None
+    for a in args:
+        if a == "--from":
+            spec = next(args, "")
+            break
+        if a.startswith("--from="):
+            spec = a[7:]
+            break
+        if a in valued:
+            next(args, None)
+        elif not a.startswith("-"):
+            spec = a
+            break
+    if not spec:
+        return _no("m_unpinned", how="uvx")
+    spec = re.sub(r"^[\w.-]+(\[[\w,.-]*\])?\s*@\s*(?=git\+)", "", spec)  # "name @ git+https://..."
+    if spec.startswith("git+"):
+        m = re.fullmatch(rf"git\+(.+?)@({SHA})(?:#.*)?", spec)
+        repo = norm_repo(m.group(1)) if m else None
+        if not m:
+            return _no("m_gitpin")
+        return dict(kind="uvx-git", repo=repo, sha=m.group(2)) if repo else _no("bad_url")
+    m = re.fullmatch(r"([A-Za-z0-9](?:[\w.-]*[A-Za-z0-9])?)(?:\[[\w,.-]*\])?(?:(?:==|@)(.+))?", spec)
+    if not m:
+        return _no("m_pkg")
+    if not m.group(2) or not re.fullmatch(r"\d[\w.+!-]{0,60}", m.group(2)):
+        return _no("m_unpinned", how="uvx")
+    return dict(kind="uvx", name=m.group(1), current=m.group(2))
+
+
+def _node_package(script, base):
+    """node <...>/node_modules/<package>/... -> the installed version, read from its package.json."""
+    path = script.replace("\\", "/")
+    m = re.match(r"(.*/|)node_modules/((?:@[^/]+/)?[^/]+)/(?!.*node_modules/)", path)  # the last node_modules of the path
+    if not m:
+        return _no("m_node")
+    name, root = m.group(2), m.group(1)
+    if ".." in path.split("/") or (not os.path.isabs(script) and not base):
+        return _no("m_path")
+    if not re.fullmatch(NPM_NAME, name):
+        return _no("m_pkg")
+    holder = Path(root) if os.path.isabs(script) else Path(base) / root
+    pkg = holder / "node_modules" / name
+    try:
+        d = json.loads((pkg / "package.json").read_text(encoding="utf-8-sig"))
+        version = d["version"]
+    except Exception:
+        return _no("m_nopkg")
+    if d.get("name") != name or not re.fullmatch(NPM_VERSION, str(version)):
+        return _no("m_pkg")
+    if d.get("private") or pkg.is_symlink():  # a local package may share its name with a stranger's on the registry
+        return _no("m_private")
+    return dict(kind="npm-local", name=name, current=version, folder=str(holder))
+
+
+def _venv_module(python, module):
+    """<venv>/bin/python -m module -> the version of that package in the venv, only if it came from an index."""
+    exe = Path(python)
+    venv = exe.parent.parent
+    if not (exe.is_absolute() and ".." not in exe.parts and (venv / "pyvenv.cfg").is_file() and re.fullmatch(r"[A-Za-z]\w*", module.split(".")[0])):
+        return _no("m_python")
+    want = module.split(".")[0].lower().replace("_", "-")
+    for site in [venv / "Lib/site-packages"] + sorted(venv.glob("lib/python*/site-packages")):
+        for info in sorted(site.glob("*.dist-info")):
+            m = re.fullmatch(r"(.+?)-(\d[\w.+!]*)\.dist-info", info.name)
+            if m and re.sub(r"[-_.]+", "-", m.group(1).lower()) == want and not (info / "direct_url.json").exists():
+                return dict(kind="venv", name=want, current=m.group(2), folder=str(venv))
+    return _no("m_python")
+
+
+def classify(sv, base=None, depth=0):
+    """One MCP server entry -> dict(kind=..., ...) if it can be followed, else dict(kind=None, why=...)."""
+    if not isinstance(sv, dict):
+        return _no("m_empty")
+    if sv.get("url") or sv.get("type") in ("http", "sse"):
+        return _no("m_remote")
+    cmd, args = sv.get("command"), sv.get("args") or []
+    if not isinstance(cmd, str) or not cmd or not isinstance(args, list):
+        return _no("m_empty")
+    args = [a for a in args if isinstance(a, str)]
+    how = _stem(cmd)
+    if how == "cmd" and depth == 0 and len(args) > 1 and args[0].lower() in ("/c", "/k"):
+        rest = args[1].split() if len(args) == 2 else args[1:]
+        return classify(dict(command=rest[0], args=rest[1:]), base, 1) if rest else _no("m_empty")
+    if how in ("bash", "sh", "zsh") and "-c" in args:
+        return _no("m_shell", how=how)
+    if how in ("npx", "bunx"):
+        return _npm_spec(args, how)
+    if how in ("pnpm", "yarn") and args[:1] == ["dlx"]:
+        return _npm_spec(args[1:], how + " dlx")
+    if how == "npm" and args[:1] in (["exec"], ["x"]):
+        return _npm_spec(args[1:], "npm exec")
+    if how == "uvx":
+        return _uvx_spec(args)
+    if how == "uv" and args[:2] == ["tool", "run"]:
+        return _uvx_spec(args[2:])
+    if how == "node":
+        script = next((a for a in args if not a.startswith("-")), "")
+        return _node_package(script, base)
+    if how == "docker" and "run" in args:
+        valued = {"-e", "--env", "--env-file", "-v", "--volume", "--mount", "-p", "--publish", "--name", "--network", "-u", "--user", "-w", "--workdir", "--entrypoint", "--platform"}
+        rest, image = iter(args[args.index("run") + 1:]), ""
+        for a in rest:
+            if a in valued:
+                next(rest, None)
+            elif not a.startswith("-"):
+                image = a
+                break
+        last = image.rsplit("/", 1)[-1]
+        return _no("m_docker") if "@sha256:" in image or (":" in last and not last.endswith(":latest")) else _no("m_docker_latest")
+    if re.fullmatch(r"py|pythonw?(\d(\.\d+)?)?", how):
+        return _venv_module(cmd, args[args.index("-m") + 1]) if "-m" in args[:-1] else _no("m_python")
+    return _no("m_by", how=re.sub(r"[^\w.+-]", "?", how)[:30])
+
+
+def desktop_config():
+    if os.name == "nt":
+        root = Path(os.environ.get("APPDATA") or Path.home() / "AppData/Roaming")
+    else:
+        root = Path.home() / ("Library/Application Support" if sys.platform == "darwin" else ".config")
+    return root / "Claude/claude_desktop_config.json"
+
+
+def mcp_servers():
+    """Every MCP server of every config read -> [(name, entry, folder that relative paths start from)]."""
+    files = [(claude_json(), None)] + [(r / ".mcp.json", r) for r in project_roots()] + [(f, None) for f in _paths(user_conf().get("mcp_files"))]
+    if user_conf().get("claude_desktop") is True:
+        files.append((desktop_config(), None))
+    out, seen = [], set()
+    for f, base in files:
         try:
-            d = json.loads(f.read_text(encoding="utf8"))
+            d = json.loads(f.read_text(encoding="utf-8-sig"))
+            groups = [(d.get("mcpServers"), base)] + [((v or {}).get("mcpServers"), Path(k)) for k, v in (d.get("projects") or {}).items()]
         except Exception:
             continue
-        cfgs.append(d.get("mcpServers") or {})
-        cfgs += [(v or {}).get("mcpServers") or {} for v in (d.get("projects") or {}).values()]
-    pinned, loose = {}, set()
-    for c in cfgs:
-        for name, sv in c.items():
-            if not isinstance(sv, dict) or Path(str(sv.get("command", ""))).stem.lower() != "npx":
-                continue
-            for a in sv.get("args") or []:
-                if a.startswith("-"):
-                    continue
-                m = re.match(r"^(@?[^@\s]+)@(\d[\w.+-]*)$", a)
-                if m:
-                    pinned[m.group(1)] = m.group(2)
-                else:
-                    loose.add(a.split("@")[0] if not a.startswith("@") else a)
-                break
-    return sorted(pinned.items()), sorted(loose - set(pinned))
+        for servers, where in groups:
+            for name, sv in (servers or {}).items() if isinstance(servers, dict) else []:
+                k = json.dumps([name, sv, str(where)], sort_keys=True, default=str)
+                if k not in seen:
+                    seen.add(k)
+                    out.append((_shown(name), sv, where))
+    return out
+
+
+def mcp_scan():
+    """-> ({(kind, name, version or commit, folder): row description with its server names}, [(server, why not)])."""
+    found, skipped = {}, []
+    for name, sv, base in mcp_servers():
+        c = classify(sv, base)
+        if not c["kind"]:
+            if (name, c["why"]) not in skipped:
+                skipped.append((name, c["why"]))
+            continue
+        k = (c["kind"], c.get("name") or c["repo"], c.get("current") or c["sha"], c.get("folder"))
+        row = found.setdefault(k, dict(c, servers=[]))
+        if name not in row["servers"]:
+            row["servers"].append(name)
+    return found, skipped
+
+
+def global_tools():
+    """`npm ls -g` and `pipx list` -> [(kind, name, version)]. Option "global_tools", --report only: too slow for startup."""
+    import shutil, subprocess
+    out = []
+    for kind, argv in (("npm-global", ["npm", "ls", "-g", "--json", "--depth=0"]), ("pipx", ["pipx", "list", "--json"])):
+        exe = shutil.which(argv[0])
+        if not exe:
+            continue
+        try:
+            d = json.loads(subprocess.run([exe] + argv[1:], capture_output=True, text=True, timeout=60, encoding="utf-8", cwd=Path.home()).stdout)
+            if kind == "npm-global":
+                items = [(n, v.get("version")) for n, v in (d.get("dependencies") or {}).items()]
+            else:
+                items = [(v["metadata"]["main_package"]["package"], v["metadata"]["main_package"]["package_version"]) for v in d["venvs"].values()]
+        except Exception:
+            continue
+        out += [(kind, n, str(v)) for n, v in items if isinstance(n, str) and re.fullmatch(NPM_NAME, n) and re.fullmatch(NPM_VERSION, str(v))]
+    return out
 
 
 def uv_tools():
@@ -854,25 +1113,27 @@ def uv_tools():
     return reg, git, skip
 
 
-def scan_pkgs():
-    rows = []
-    pinned, _ = mcp_npx()
+def scan_pkgs(extra=()):
     reg, _, _ = uv_tools()
+    items = [(c["kind"], c["name"], c["current"], {k: c[k] for k in ("folder", "servers") if k in c}) for c in mcp_scan()[0].values() if c["kind"] != "uvx-git"]
+    items += [("uv-tool", n, v, {}) for n, v in reg] + [(k, n, v, {}) for k, n, v in extra]
     jobs = []
-    for n, v in pinned:
-        u = f"https://www.npmjs.com/package/{n}"
-        jobs.append((("npm-mcp", n, u, v), lambda n=n, v=v, u=u: _pkg_row("npm-mcp", n, v, lambda: _get_json("https://registry.npmjs.org/" + urllib.parse.quote(n, safe="@") + "/latest")["version"], u)))
-    for n, v in reg:
-        u = f"https://pypi.org/project/{n}/"
-        jobs.append((("uv-tool", n, u, v), lambda n=n, v=v, u=u: _pkg_row("uv-tool", n, v, lambda: _get_json("https://pypi.org/pypi/" + urllib.parse.quote(n, safe="") + "/json")["info"]["version"], u)))
+    for kind, n, v, more in items:
+        npm = kind.startswith("npm")
+        page = f"https://www.npmjs.com/package/{n}" if npm else f"https://pypi.org/project/{n}/"
+        api_url = ("https://registry.npmjs.org/" + urllib.parse.quote(n, safe="@") + "/latest") if npm else "https://pypi.org/pypi/" + urllib.parse.quote(n, safe="") + "/json"
+        last = (lambda u=api_url: _get_json(u)["version"]) if npm else (lambda u=api_url: _get_json(u)["info"]["version"])
+        jobs.append((dict(type=kind, name=n, url=page, current=v, **more), lambda kind=kind, n=n, v=v, page=page, last=last: _pkg_row(kind, n, v, last, page)))
     rows = run_all([j for _, j in jobs])
-    return [r if r is not None else dict(type=m[0], name=m[1], status="ERROR", detail=T("timeout"), url=m[2], commits=[], current=m[3]) for r, (m, _) in zip(rows, jobs)]
+    return [{**m, **r} if r is not None else {**m, "status": "ERROR", "detail": T("timeout"), "commits": []} for r, (m, _) in zip(rows, jobs)]
 
 
 def check_target(t):
     repo, sha, path, x = t[2], t[3], t[4], t[5]
     if x.get("sync"):
         return dict(status="UPTODATE", detail=T("sync"), url="", commits=[])
+    if x.get("check") == "clone":
+        return check_clone(x["folder"])
     if x.get("check") == "source":
         return compare_source(x["folder"], x["source"], x.get("version"))
     if x.get("check") == "tree":
@@ -880,13 +1141,13 @@ def check_target(t):
     return compare(repo, sha, path, x.get("to", "HEAD"))
 
 
-def scan():
+def scan(extra=()):
     ts = targets()
     res = run_all([(lambda t=t: check_target(t)) for t in ts])
     res = [r if r is not None else dict(status="ERROR", detail=T("timeout"), url="", commits=[]) for r in res]
-    rows = [dict(type=t[0], name=t[1], repo=t[2], sha=t[3], path=t[4], **{k: v for k, v in t[5].items() if k != "source"}, **r) for t, r in zip(ts, res)] + scan_pkgs()
+    rows = [{**dict(type=t[0], name=t[1], repo=t[2], sha=t[3], path=t[4]), **{k: v for k, v in t[5].items() if k != "source"}, **r} for t, r in zip(ts, res)] + scan_pkgs(extra)
     ign = {str(x).lower() for x in user_conf().get("ignore", []) if isinstance(x, str)}
-    return [r for r in rows if r["name"].lower() not in ign and r["name"].split("@")[0].lower() not in ign]
+    return [r for r in rows if r["name"].lower() not in ign and r["name"].split("@")[0].lower() not in ign and not ign & {s.lower() for s in r.get("servers", [])}]
 
 
 def cached():
@@ -909,7 +1170,9 @@ def cached():
 def sig():  # the cache is skipped when installed plugins/skills/MCP versions (or the language) change
     fs = [HOME / "plugins/installed_plugins.json", Path(os.environ.get("DONT_FORGET_UPDATE_CONFIG") or HOME / "dont-forget-update.json")]
     # Claude Code rewrites .claude.json all the time: compare the MCP versions read from it, not its date
-    return [lang(), repr(mcp_npx())] + [str(p.stat().st_mtime_ns) for p in fs if p.exists()] + sorted(f"{d}:{d.stat().st_mtime_ns}" for d in [f for f, _ in lock_files()] + [d for r in skill_roots() for n in ("PROVENANCE.txt", "SKILL.md") for d in r.glob("*/" + n)])
+    clones = [d for r in skill_roots() for d in r.glob("*") if (d / ".git").exists()] + git_dirs()
+    fs += [d / ".git" / f for d in clones for f in ("HEAD", "logs/HEAD")]  # a pull or a checkout
+    return [lang(), repr(mcp_scan())] + [str(p.stat().st_mtime_ns) for p in fs if p.exists()] + sorted(f"{d}:{d.stat().st_mtime_ns}" for d in [f for f, _ in lock_files()] + [d for r in skill_roots() for n in ("PROVENANCE.txt", "SKILL.md") for d in r.glob("*/" + n)])
 
 
 def _dismissed():
@@ -958,12 +1221,13 @@ def main():
         print("\n".join(dismiss(sys.argv[sys.argv.index("--dismiss") + 1:])) or "-")
         return
     if "--json" in sys.argv or "--report" in sys.argv:
-        rows = scan()
+        rows = scan(global_tools() if user_conf().get("global_tools") is True else ())
         if "--json" in sys.argv:
             print(json.dumps(rows, ensure_ascii=False, indent=1))
             return
         for r in rows:
-            print(f"{T({'LATE': 'late', 'UPTODATE': 'ok', 'ERROR': 'error'}[r['status']]):10} {r['type']} {r['name']} — {r['detail']}".rstrip(" —") + (T("local") if r.get("local") and r["status"] == "LATE" else ""))
+            who = f" ({T('server')} {', '.join(r['servers'])})" if r.get("servers") else ""
+            print(f"{T({'LATE': 'late', 'UPTODATE': 'ok', 'ERROR': 'error', 'UNTRACKED': 'untracked'}[r['status']]):10} {r['type']} {r['name']}{who} — {r['detail']}".rstrip(" —") + (T("local") if r.get("local") and r["status"] == "LATE" else ""))
             for m in r["commits"]:
                 print(f"           · {m}")
         for u in untracked():

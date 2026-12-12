@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.0] - 2026-12-12
+
+- Every MCP server found in a config is in the report: up to date, late, or `NOT TRACKED` with the reason.
+- Followed now: `node` + a local `node_modules` package, `uvx` (PyPI or git commit), `bunx`, `pnpm dlx`, `yarn dlx`, `npm exec`, `cmd /c`, `python -m` in a venv.
+- Git clones in a skills folder, or listed in `git_dirs`, are followed; with local changes, no automatic install.
+- Options: `claude_desktop` (its MCP servers), `global_tools` (`npm ls -g`, `pipx list`, in `--report` only).
+- Startup hook: `python` is tried only when `python3` does not work, no longer after any failure.
+
 ## [0.3.0] - 2026-12-12
 
 - Skills installed with `npx skills` are followed, from its global lock (`~/.agents/.skill-lock.json`, or under `$XDG_STATE_HOME`) and project locks (`skills-lock.json`).

@@ -112,7 +112,7 @@ Uniquement des lectures de type `GET` : aucun envoi, aucun `POST`, aucune télé
 - **La vérification elle-même n'écrit rien d'autre.** Le skill d'audit ne modifie quelque chose (plugin, outil, `~/.claude.json`) qu'après ton accord explicite, avec sauvegarde et mode d'emploi pour annuler. Jamais de `sudo`/administrateur, jamais d'exécution de code d'un dépôt.
 
 ### Pas de code malveillant : ne nous crois pas, vérifie
-Le plugin entier fait **environ 1 050 lignes de Python (bibliothèque standard uniquement, aucune dépendance à installer)**, un fichier de hook et un fichier de skill. Vérifie-le avec ce que tu veux, en deux minutes :
+Le plugin entier fait **environ 1 300 lignes de Python (bibliothèque standard uniquement, aucune dépendance à installer)**, un fichier de hook et un fichier de skill. Vérifie-le avec ce que tu veux, en deux minutes :
 
 ```bash
 # attendu : rien
@@ -158,6 +158,9 @@ Par défaut il cherche dans `~/.claude` (ou `$CLAUDE_CONFIG_DIR`), dans `~/.clau
   "mcp_files":   ["D:/conf/mes-mcp.json"],
   "ignore":      ["nom-du-skill-ou-plugin"],
   "backup_dir":  "D:/sauvegardes-skills",
+  "git_dirs":    ["D:/mes-outils/un-clone"],
+  "claude_desktop": true,
+  "global_tools": true,
   "lang":        "fr"
 }
 ```
@@ -190,6 +193,19 @@ metadata:
 
 Un `metadata.source` est choisi par l'auteur du skill : le vérifier envoie donc une requête en lecture à l'hébergeur qu'il a nommé (git en https, ou un seul `GET` quand l'URL est un fichier `SKILL.md` sur un autre hôte).
 
+## Serveurs MCP et clones git
+Chaque serveur MCP de chaque config lue (`~/.claude.json`, `.mcp.json`, `mcp_files`, Claude Desktop avec `"claude_desktop": true`) apparaît dans `--report` : à jour, en retard, ou `NON SUIVI` avec la raison. Aucune commande trouvée dans une config n'est exécutée.
+
+| Lancé avec | Comparé à |
+|---|---|
+| `npx`, `bunx`, `pnpm dlx`, `yarn dlx`, `npm exec` avec `paquet@version` (aussi derrière `cmd /c`) | registre npm |
+| `node …/node_modules/<paquet>/…` | version de son `package.json` contre le registre npm (pas les paquets `private` ou liés) |
+| `uvx paquet==version`, `uvx --from git+https://…@<commit>` | PyPI, ou le dépôt |
+| `<venv>/bin/python -m <module>`, installé depuis un index | PyPI |
+| `docker`, serveur distant `http`/`sse`, autres commandes, versions non épinglées | `NON SUIVI`, avec la raison |
+
+Un dossier d'un répertoire de skills qui a son propre `.git` (sans `PROVENANCE.txt`), et chaque dossier de `"git_dirs"`, est comparé à son `origin`. Avec des changements locaux, ou un filtre git à lui (jamais exécuté par la vérification), il est signalé mais pas installé automatiquement ; une mise à jour est une avance rapide jusqu'au commit audité, jamais un reset forcé. `"global_tools": true` ajoute `npm ls -g` et `pipx list` à `--report` (pas au démarrage).
+
 ## Quand quelque chose ne va pas, tu es prévenu
 Si un élément n'a pas pu être vérifié (hors ligne, limite GitHub, dépôt privé, serveur git lent), le début de session le dit une fois : *« 3 élément(s) n'ont pas pu être vérifiés (…). Détail : python check.py --report. Nouvel essai dans 1 h. »* Un serveur git mort coûte au plus ~11 s au démarrage (le hook est tué à 20 s) ; le résultat est mis en cache (12 h, ou 1 h s'il y a eu des erreurs).
 
@@ -211,7 +227,7 @@ Si un élément n'a pas pu être vérifié (hors ligne, limite GitHub, dépôt p
 Les autres alertes sont des appels `subprocess` (`git`, `gh auth token`, `uv tool list`), des « npx sans version » dans des exemples, et un fichier de config que le README t'invite à créer. Ce que le plugin lit vraiment (dont `~/.claude.json`) est listé dans [Ce qu'il lit et ce qu'il écrit](#ce-quil-lit-et-ce-quil-écrit). Ne nous crois pas sur parole : lance-le et lis les lignes.
 
 ## Tests
-`python tests/test_config.py` et `python tests/test_lock_sources.py` (hors ligne), `python tests/test_git_remote.py` (réseau pour sa seconde moitié), `python tests/test_uv_build_failure.py` (demande `uv`). **Non testé : Linux et macOS** (aucune machine disponible). Chemins et processus sont écrits de façon portable, mais il n'a tourné que sous Windows 11.
+`python tests/test_config.py`, `python tests/test_lock_sources.py` et `python tests/test_mcp_styles.py` (hors ligne), `python tests/test_git_remote.py` (réseau pour sa seconde moitié), `python tests/test_uv_build_failure.py` (demande `uv`). **Non testé : Linux et macOS** (aucune machine disponible). Chemins et processus sont écrits de façon portable, mais il n'a tourné que sous Windows 11.
 
 ## Langue
 Anglais et français, choisis d'après le réglage `language` de Claude Code, sinon la langue du système. Pour forcer : `DONT_FORGET_UPDATE_LANG=en|fr` ou `"lang"` dans le fichier de config. Une autre langue ? Ajoute un bloc à la table `MSG` en haut de `scripts/check.py` (une quarantaine de phrases courtes) ; le skill d'audit répond dans la langue que tu parles à Claude.

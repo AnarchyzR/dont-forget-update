@@ -30,12 +30,12 @@ assert {r.name for r in check.skill_roots()} >= {"D_skills", "skills"}, "custom 
 t = [x for x in check.targets() if x[0] == "skill"]
 assert [x[1:4] for x in t] == [("mon-skill", "o/r", "abcdef1234567")] and t[0][4] == "skills/mon-skill", t
 assert any("skill autre" in u for u in check.untracked()), "skill without provenance not reported"
-pinned, loose = check.mcp_npx()
-assert pinned == [("@scope/pkg", "1.2.3"), ("pkg2", "0.1.0")], pinned  # npx.cmd / full path / options ignored
-assert loose == ["libre"], loose
+found, skipped = check.mcp_scan()
+assert sorted((k[1], k[2]) for k in found) == [("@scope/pkg", "1.2.3"), ("pkg2", "0.1.0")], found  # full path / options ignored
+assert {n for n, _ in skipped} == {"b", "d"}, skipped  # unpinned, node outside node_modules: listed, never silent
 assert check.vkey("0.0.87") > check.vkey("0.0.9") and check.vkey("1.10.0") > check.vkey("1.9.9") and check.vkey("2.0.0-rc1") == (2, 0, 0)
 check.compare = lambda *a, **k: dict(status="LATE", detail="1 commit(s)", url="", commits=[], head="h")  # offline
-check.scan_pkgs = lambda: []
+check.scan_pkgs = lambda *a: []
 check.uv_tools = lambda: ([], [], [])  # `uv tool` is machine-wide: isolate it from the test
 assert check.scan() == [], "ignore (case-insensitive) not honoured"
 conf.write_text("{ceci n'est pas du json")
