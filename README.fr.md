@@ -4,7 +4,7 @@
 
 **Un plugin Claude Code qui retient tes mises à jour à ta place, puis lit le diff avant que tu les acceptes.**
 
-Plugins, skills, serveurs MCP et outils en ligne de commande vieillissent sans prévenir. Au démarrage d'une session, *Don't Forget Update* compare tout ce que tu as installé à sa source d'origine. S'il y a du retard, il le dit en une ligne et demande **Oui / Non / Voir ce qui change**. Seul un *Oui* lance l'audit du diff à la recherche de code malveillant. Rien n'est jamais installé sans ton accord explicite.
+Plugins, skills, serveurs MCP et outils en ligne de commande vieillissent sans prévenir. Au démarrage d'une session, *Don't Forget Update* compare tout ce que tu as installé à sa source d'origine. S'il y a du retard, il le dit, sans rien demander (les sessions sans personne ne sont pas détournées). `/dont-forget-update:audit` lance l'audit du diff à la recherche de code malveillant. Rien n'est jamais installé sans ton accord explicite.
 
 [English](README.md) · [Français](README.fr.md)
 
@@ -25,7 +25,7 @@ Don't forget update a détecté 3 mises à jour disponibles :
   1) ui-ux-pro-max (plugin, 65 commits depuis ta version)
   2) inkscape-helper (skill, 31 commits depuis ta version)
   3) @playwright/mcp (npm-mcp, 0.0.84 → 0.0.87).
-Lesquelles veux-tu installer ? Toutes · Aucune · Voir ce qui change
+Voir : /dont-forget-update:audit · Refuser cette version : /dont-forget-update:audit non
 ```
 
 **2. `python scripts/check.py --report`** (ce qu'il voit, et pourquoi) :
@@ -108,7 +108,7 @@ Uniquement des lectures de type `GET` : aucun envoi, aucun `POST`, aucune télé
 
 ### Ce qu'il lit et ce qu'il écrit
 - **Lit :** `~/.claude/plugins/*.json`, `~/.claude/skills/*/PROVENANCE.txt` (et les noms des `SKILL.md`), `~/.claude.json` et `.mcp.json` (seulement les clés `mcpServers` et `projects`, en mémoire, jamais affichées ni envoyées), `uv tool list`.
-- **Écrit :** un seul fichier de cache, `~/.claude/dont-forget-update-cache.json`, plus un dossier temporaire pendant un audit ou un clone git tardif (supprimé ensuite).
+- **Écrit :** un fichier de cache, `~/.claude/dont-forget-update-cache.json`, les versions refusées (`dont-forget-update-dismissed.json`, seulement quand tu dis non), les sauvegardes de skills avant mise à jour, plus un dossier temporaire pendant un audit ou un clone git tardif (supprimé ensuite).
 - **La vérification elle-même n'écrit rien d'autre.** Le skill d'audit ne modifie quelque chose (plugin, outil, `~/.claude.json`) qu'après ton accord explicite, avec sauvegarde et mode d'emploi pour annuler. Jamais de `sudo`/administrateur, jamais d'exécution de code d'un dépôt.
 
 ### Pas de code malveillant : ne nous crois pas, vérifie
@@ -157,6 +157,7 @@ Par défaut il cherche dans `~/.claude` (ou `$CLAUDE_CONFIG_DIR`), dans `~/.clau
   "skills_dirs": ["D:/mes-skills"],
   "mcp_files":   ["D:/conf/mes-mcp.json"],
   "ignore":      ["nom-du-skill-ou-plugin"],
+  "backup_dir":  "D:/sauvegardes-skills",
   "lang":        "fr"
 }
 ```
@@ -167,9 +168,12 @@ Par défaut il cherche dans `~/.claude` (ou `$CLAUDE_CONFIG_DIR`), dans `~/.clau
 | `skills_dirs` | dossiers qui contiennent des `*/PROVENANCE.txt` |
 | `mcp_files` | fichiers JSON avec une clé `mcpServers` |
 | `ignore` | noms à ne jamais signaler |
-| `lang` | `"en"` ou `"fr"` (défaut : la langue de ton système) |
+| `backup_dir` | où les skills sont copiés avant une mise à jour (défaut `~/.claude/dont-forget-update-backups` ; refusé dans un dossier de skills) |
+| `lang` | `"en"` ou `"fr"` (défaut : le `language` de Claude Code, sinon la langue du système) |
 
-Un dossier absent est ignoré sans erreur. `python scripts/check.py --report` affiche **chaque dossier réellement analysé**, et la fin du rapport te rappelle ce fichier. Pour qu'un skill soit suivi, il lui faut un `PROVENANCE.txt` dont les premières lignes disent `Source : https://<hébergeur>/<propriétaire>/<dépôt> (<dossier>), commit <sha>`.
+Un dossier absent est ignoré sans erreur. `python scripts/check.py --report` affiche **chaque dossier réellement analysé**, et la fin du rapport te rappelle ce fichier. Pour qu'un skill soit suivi, il lui faut un `PROVENANCE.txt` dont les premières lignes disent `Source : https://<hébergeur>/<propriétaire>/<dépôt> (<dossier>), commit <sha>` (`https://` est facultatif : `source: github.com/owner/repo, commit <sha>`). Un fichier illisible est listé `NON SUIVI` avec la raison.
+
+Si tu as modifié le skill à la main, ajoute une ligne `local: modifié` dans `PROVENANCE.txt` : le retard est toujours signalé, mais aucune installation automatique n'est proposée, seulement ce qui a changé.
 
 ## Quand quelque chose ne va pas, tu es prévenu
 Si un élément n'a pas pu être vérifié (hors ligne, limite GitHub, dépôt privé, serveur git lent), le début de session le dit une fois : *« 3 élément(s) n'ont pas pu être vérifiés (…). Détail : python check.py --report. Nouvel essai dans 1 h. »* Un serveur git mort coûte au plus ~11 s au démarrage (le hook est tué à 20 s) ; le résultat est mis en cache (12 h, ou 1 h s'il y a eu des erreurs).
@@ -195,7 +199,7 @@ Les autres alertes sont des appels `subprocess` (`git`, `gh auth token`, `uv too
 `python tests/test_config.py` (hors ligne), `python tests/test_git_remote.py` (réseau pour sa seconde moitié), `python tests/test_uv_build_failure.py` (demande `uv`). **Non testé : Linux et macOS** (aucune machine disponible). Chemins et processus sont écrits de façon portable, mais il n'a tourné que sous Windows 11.
 
 ## Langue
-Anglais et français, choisis d'après la langue de ton système. Pour forcer : `DONT_FORGET_UPDATE_LANG=en|fr` ou `"lang"` dans le fichier de config. Une autre langue ? Ajoute un bloc à la table `MSG` en haut de `scripts/check.py` (une quarantaine de phrases courtes) ; le skill d'audit répond dans la langue que tu parles à Claude.
+Anglais et français, choisis d'après le réglage `language` de Claude Code, sinon la langue du système. Pour forcer : `DONT_FORGET_UPDATE_LANG=en|fr` ou `"lang"` dans le fichier de config. Une autre langue ? Ajoute un bloc à la table `MSG` en haut de `scripts/check.py` (une quarantaine de phrases courtes) ; le skill d'audit répond dans la langue que tu parles à Claude.
 
 ## Open source, contributions bienvenues
 

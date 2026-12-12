@@ -39,4 +39,43 @@ check.uv_tools = lambda: ([], [], [])  # `uv tool` is machine-wide: isolate it f
 assert check.scan() == [], "ignore (case-insensitive) not honoured"
 conf.write_text("{ceci n'est pas du json")
 assert check.user_conf() == {}, "a broken config must be ignored without crashing"
+# source without https://, unreadable PROVENANCE.txt, backup outside the skills folders
+conf.write_text(json.dumps({"skills_dirs": [str(perso)]}))
+prov = perso / "mon-skill/PROVENANCE.txt"
+prov.write_text("source: github.com/o/r, commit abcdef1234567\nlocal: modifié\n", encoding="utf8")
+assert check.provenance(prov) == ("o/r", "abcdef1234567", None, True, None), check.provenance(prov)
+assert [x[5].get("local") for x in check.targets() if x[1] == "mon-skill"] == [True]
+for text, why in (("source: http://github.com/o/r, commit abcdef1234567", "URL refused"), ("commit abcdef1234567", "no repository URL"), ("source: github.com/o/r", "no commit")):
+    prov.write_text(text)
+    assert any("mon-skill" in u and why in u for u in check.untracked()), (text, check.untracked())
+    assert not [x for x in check.targets() if x[1] == "mon-skill"], text
+a, b = check.backup_skill(prov.parent), check.backup_skill(prov.parent)
+assert a.parent == (home / "dont-forget-update-backups").resolve() and a != b and (a / "SKILL.md").exists(), (a, b)
+assert [p.name for p in perso.iterdir()] == ["mon-skill"], "backup left beside the skill"
+conf.write_text(json.dumps({"skills_dirs": [str(perso)], "backup_dir": str(perso / "bak")}))
+try:
+    check.backup_skill(prov.parent)
+    raise AssertionError("backup inside a skills folder accepted")
+except ValueError:
+    pass
+# refused version: silent until a newer one
+row = dict(type="skill", name="s", folder="f", status="LATE", head="aaa")
+check.CACHE.write_text(json.dumps({"rows": [row]}))
+assert check.dismiss(["other"]) == [] and check.dismiss([]) == ["s"]
+assert check.is_dismissed(row, check._dismissed()) and not check.is_dismissed({**row, "head": "bbb"}, check._dismissed())
+# cache signature: .claude.json rewritten by Claude Code must not count, a new MCP version must
+cj = check.claude_json()
+def write(v, n): cj.write_text(json.dumps({"numStartups": n, "mcpServers": {"x": {"command": "npx", "args": ["p@" + v]}}}))
+write("1.0.0", 1); s1 = check.sig(); write("1.0.0", 2); assert check.sig() == s1, "cache thrown away for nothing"
+write("1.1.0", 3); assert check.sig() != s1
+# language on a server: LC_CTYPE/LC_ALL "C.UTF-8" must not hide LANG=fr, Claude Code's own setting wins
+del os.environ["DONT_FORGET_UPDATE_LANG"]
+def lang():
+    check._LANG = None
+    return check.lang()
+for k in ("LC_MESSAGES", "LANGUAGE"):
+    os.environ.pop(k, None)
+os.environ.update(LC_ALL="C.UTF-8", LANG="fr_FR.UTF-8"); assert lang() == "fr"
+os.environ["LANG"] = "en_US.UTF-8"; assert lang() == "en"
+(home / "settings.json").write_text(json.dumps({"language": "french"})); assert lang() == "fr"
 print("all tests pass")

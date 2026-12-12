@@ -4,7 +4,7 @@
 
 **A Claude Code plugin that remembers your updates for you, then reads the diff before you accept them.**
 
-Plugins, skills, MCP servers and CLI tools go stale without telling you. At session start, *Don't Forget Update* checks everything you have installed against its upstream source. If something is behind, it says so in one line and asks **Yes / No / Show me what changed**. Only a *Yes* starts an audit of the diff for malicious code. Nothing is ever installed without your explicit OK.
+Plugins, skills, MCP servers and CLI tools go stale without telling you. At session start, *Don't Forget Update* checks everything you have installed against its upstream source. If something is behind, it says so, without asking anything (unattended sessions are not diverted). `/dont-forget-update:audit` starts an audit of the diff for malicious code. Nothing is ever installed without your explicit OK.
 
 [English](README.md) · [Français](README.fr.md)
 
@@ -25,7 +25,7 @@ Don't forget update found 3 available updates:
   1) ui-ux-pro-max (plugin, 65 commits since your version)
   2) inkscape-helper (skill, 31 commits since your version)
   3) @playwright/mcp (npm-mcp, 0.0.84 → 0.0.87).
-Which ones do you want to install? All · None · Show me what changed
+Review: /dont-forget-update:audit · Not this version: /dont-forget-update:audit no
 ```
 
 **2. `python scripts/check.py --report`** (what it sees, and why):
@@ -107,7 +107,7 @@ Only `GET`-style reads: no upload, no `POST`, no telemetry, no analytics, no acc
 
 ### What it reads and writes
 - **Reads:** `~/.claude/plugins/*.json`, `~/.claude/skills/*/PROVENANCE.txt` (and `SKILL.md` names), `~/.claude.json` and `.mcp.json` (only the `mcpServers` and `projects` keys, in memory, never printed or sent), `uv tool list`.
-- **Writes:** one cache file, `~/.claude/dont-forget-update-cache.json`, plus a temp folder during an audit or a late git clone (deleted afterwards).
+- **Writes:** one cache file, `~/.claude/dont-forget-update-cache.json`, the versions you refused (`dont-forget-update-dismissed.json`, only when you say no), skill backups before an update, plus a temp folder during an audit or a late git clone (deleted afterwards).
 - **The check itself writes nothing else.** The audit skill changes something (a plugin, a tool, `~/.claude.json`) only after your explicit OK, with a backup and instructions to undo. Never `sudo`/admin, never runs code from a repository.
 
 ### No malicious code: do not trust us, check
@@ -156,6 +156,7 @@ By default it looks in `~/.claude` (or `$CLAUDE_CONFIG_DIR`), in `~/.claude.json
   "skills_dirs": ["D:/my-skills"],
   "mcp_files":   ["D:/conf/my-mcp.json"],
   "ignore":      ["some-skill-or-plugin"],
+  "backup_dir":  "D:/skill-backups",
   "lang":        "en"
 }
 ```
@@ -166,9 +167,12 @@ By default it looks in `~/.claude` (or `$CLAUDE_CONFIG_DIR`), in `~/.claude.json
 | `skills_dirs` | folders that contain `*/PROVENANCE.txt` |
 | `mcp_files` | JSON files with a `mcpServers` key |
 | `ignore` | names never reported |
-| `lang` | `"en"` or `"fr"` (default: your system language) |
+| `backup_dir` | where skills are copied before an update (default `~/.claude/dont-forget-update-backups`; refused inside a skills folder) |
+| `lang` | `"en"` or `"fr"` (default: Claude Code's `language`, else your system language) |
 
-Missing folders are skipped silently. `python scripts/check.py --report` prints **every folder actually scanned**, and the end of the report reminds you of this file. For a skill to be followed it needs a `PROVENANCE.txt` whose first lines read `Source : https://<host>/<owner>/<repo> (<folder>), commit <sha>`.
+Missing folders are skipped silently. `python scripts/check.py --report` prints **every folder actually scanned**, and the end of the report reminds you of this file. For a skill to be followed it needs a `PROVENANCE.txt` whose first lines read `Source : https://<host>/<owner>/<repo> (<folder>), commit <sha>` (`https://` may be omitted: `source: github.com/owner/repo, commit <sha>`). An unreadable one is listed under `NOT TRACKED` with the reason.
+
+If you edited the skill by hand, add a line `local: modified` to `PROVENANCE.txt`: the delay is still reported, but no automatic install is offered, only what changed.
 
 ## When something goes wrong, you are told
 If an item could not be checked (offline, GitHub limit, private repository, slow git server), the session start says so once: *"3 item(s) could not be checked (…). Details: python check.py --report. Next try in 1 h."* A dead git server costs at most ~11 s at startup (the hook is killed at 20 s); the result is cached (12 h, or 1 h when there were errors).
@@ -194,7 +198,7 @@ The other findings are `subprocess` calls (`git`, `gh auth token`, `uv tool list
 `python tests/test_config.py` (offline), `python tests/test_git_remote.py` (needs network for its second half), `python tests/test_uv_build_failure.py` (needs `uv`). **Not tested: Linux and macOS** (no machine available). Paths and processes are written portably, but it has only been run on Windows 11.
 
 ## Language
-English and French, picked from your system language. Force one with `DONT_FORGET_UPDATE_LANG=en|fr` or `"lang"` in the config file. Another language? Add a block to the `MSG` table at the top of `scripts/check.py` (about 45 short strings); the audit skill answers in whatever language you speak to Claude.
+English and French, picked from Claude Code's `language` setting, else your system language. Force one with `DONT_FORGET_UPDATE_LANG=en|fr` or `"lang"` in the config file. Another language? Add a block to the `MSG` table at the top of `scripts/check.py` (about 45 short strings); the audit skill answers in whatever language you speak to Claude.
 
 ## Open source, contributions welcome
 
