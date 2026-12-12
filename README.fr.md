@@ -177,6 +177,18 @@ Si un élément n'a pas pu être vérifié (hors ligne, limite GitHub, dépôt p
 - Une `version` de plugin figée fait répondre « déjà à jour » à `claude plugin update` alors qu'il manque des commits : détecté et géré par une désinstallation + réinstallation sauvegardée.
 - Un serveur git bloqué est tué avec tout son arbre de processus (un simple délai `subprocess` ne le faisait pas sous Windows : mesuré).
 
+## L'analyser avec skillspector
+
+[skillspector](https://github.com/NVIDIA/skillspector) (NVIDIA, v2.13.9, mode statique `--no-llm`, lancé sur Don't Forget Update 0.2.0) remonte **25 alertes et « DO_NOT_INSTALL »**. Un scanner statique repère des *motifs*, pas des intentions : tout outil qui lit ta config et lance `git` ou `uv` le déclenche. Les trois alertes HAUTES, vérifiées à la main :
+
+| Alerte | Où | Pourquoi ce n'est pas un problème |
+|---|---|---|
+| Env Variable Harvesting | `scripts/check.py:161` | `dict(os.environ, GIT_TERMINAL_PROMPT="0", …)` copie l'environnement pour le donner à `git` avec des options de sécurité (pas de demande de mot de passe). Rien n'est envoyé. |
+| MCP Config Access | `skills/audit/SKILL.md:44` | Une ligne de la liste d'audit qui dit à Claude de chercher `.mcp.json` dans le code audité. Elle ne lit pas ta config. |
+| Env Variable Harvesting | `tests/test_uv_build_failure.py:14` | Le test donne à `uv` l'environnement plus des dossiers temporaires. |
+
+Les autres alertes sont des appels `subprocess` (`git`, `gh auth token`, `uv tool list`), des « npx sans version » dans des exemples, et un fichier de config que le README t'invite à créer. Ce que le plugin lit vraiment (dont `~/.claude.json`) est listé dans [Ce qu'il lit et ce qu'il écrit](#ce-quil-lit-et-ce-quil-écrit). Ne nous crois pas sur parole : lance-le et lis les lignes.
+
 ## Tests
 `python tests/test_config.py` (hors ligne), `python tests/test_git_remote.py` (réseau pour sa seconde moitié), `python tests/test_uv_build_failure.py` (demande `uv`). **Non testé : Linux et macOS** (aucune machine disponible). Chemins et processus sont écrits de façon portable, mais il n'a tourné que sous Windows 11.
 

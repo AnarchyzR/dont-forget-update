@@ -176,6 +176,18 @@ If an item could not be checked (offline, GitHub limit, private repository, slow
 - A frozen plugin `version` makes `claude plugin update` answer "already latest" while commits are missing: detected and handled by a backed-up uninstall + reinstall.
 - A hung git server is killed with its whole process tree (a plain `subprocess` timeout was measured not to do that on Windows).
 
+## Scanning it with skillspector
+
+[skillspector](https://github.com/NVIDIA/skillspector) (NVIDIA, v2.13.9, static mode `--no-llm`, run on Don't Forget Update 0.2.0) reports **25 findings and "DO_NOT_INSTALL"**. A static scanner flags *patterns*, not intent, so any tool that reads your config and runs `git` or `uv` trips it. The three HIGH findings, checked by hand:
+
+| Finding | Where | Why it is not a problem |
+|---|---|---|
+| Env Variable Harvesting | `scripts/check.py:161` | `dict(os.environ, GIT_TERMINAL_PROMPT="0", …)` copies the environment to pass it to `git` with safety options (no password prompt). Nothing is sent anywhere. |
+| MCP Config Access | `skills/audit/SKILL.md:44` | A line of the audit checklist telling Claude to look for `.mcp.json` in the code being audited. It does not read your config. |
+| Env Variable Harvesting | `tests/test_uv_build_failure.py:14` | The test gives `uv` the environment plus temp folders. |
+
+The other findings are `subprocess` calls (`git`, `gh auth token`, `uv tool list`), "unpinned npx" in example text, and a config file the README tells you to create. What the plugin really reads (including `~/.claude.json`) is listed in [What it reads and writes](#what-it-reads-and-writes). Do not take our word for it: run it and read the lines.
+
 ## Tests
 `python tests/test_config.py` (offline), `python tests/test_git_remote.py` (needs network for its second half), `python tests/test_uv_build_failure.py` (needs `uv`). **Not tested: Linux and macOS** (no machine available). Paths and processes are written portably, but it has only been run on Windows 11.
 
