@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.1] - 2026-12-12
+
+- A package that changed its numbering is no longer "up to date" forever: `2025.1.14` installed, `2.4.3` the registry's latest (seen with `@modelcontextprotocol/server-filesystem`) is reported late, with the reason. A pre-release you chose on purpose stays up to date, and `1.0.0-beta.2` → `1.0.0` is an update.
+- Git clones: `git status` runs with `GIT_OPTIONAL_LOCKS=0`, so the check never rewrites the index of your repository.
+- New offline test: `tests/test_versions.py`.
+
 ## [0.4.0] - 2026-12-12
 
 - Every MCP server found in a config is in the report: up to date, late, or `NOT TRACKED` with the reason.

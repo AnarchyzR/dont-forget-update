@@ -226,7 +226,7 @@ If an item could not be checked (offline, GitHub limit, private repository, slow
 The other findings are `subprocess` calls (`git`, `gh auth token`, `uv tool list`), "unpinned npx" in example text, and a config file the README tells you to create. What the plugin really reads (including `~/.claude.json`) is listed in [What it reads and writes](#what-it-reads-and-writes). Do not take our word for it: run it and read the lines.
 
 ## Tests
-`python tests/test_config.py`, `python tests/test_lock_sources.py` and `python tests/test_mcp_styles.py` (offline), `python tests/test_git_remote.py` (needs network for its second half), `python tests/test_uv_build_failure.py` (needs `uv`). **Not tested: Linux and macOS** (no machine available). Paths and processes are written portably, but it has only been run on Windows 11.
+`python tests/test_config.py`, `python tests/test_lock_sources.py`, `python tests/test_mcp_styles.py` and `python tests/test_versions.py` (offline), `python tests/test_git_remote.py` (needs network for its second half), `python tests/test_uv_build_failure.py` (needs `uv`). **Not tested: Linux and macOS** (no machine available). Paths and processes are written portably, but it has only been run on Windows 11.
 
 ## Language
 English and French, picked from Claude Code's `language` setting, else your system language. Force one with `DONT_FORGET_UPDATE_LANG=en|fr` or `"lang"` in the config file. Another language? Add a block to the `MSG` table at the top of `scripts/check.py` (about 45 short strings); the audit skill answers in whatever language you speak to Claude.

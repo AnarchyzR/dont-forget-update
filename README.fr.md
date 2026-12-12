@@ -227,7 +227,7 @@ Si un élément n'a pas pu être vérifié (hors ligne, limite GitHub, dépôt p
 Les autres alertes sont des appels `subprocess` (`git`, `gh auth token`, `uv tool list`), des « npx sans version » dans des exemples, et un fichier de config que le README t'invite à créer. Ce que le plugin lit vraiment (dont `~/.claude.json`) est listé dans [Ce qu'il lit et ce qu'il écrit](#ce-quil-lit-et-ce-quil-écrit). Ne nous crois pas sur parole : lance-le et lis les lignes.
 
 ## Tests
-`python tests/test_config.py`, `python tests/test_lock_sources.py` et `python tests/test_mcp_styles.py` (hors ligne), `python tests/test_git_remote.py` (réseau pour sa seconde moitié), `python tests/test_uv_build_failure.py` (demande `uv`). **Non testé : Linux et macOS** (aucune machine disponible). Chemins et processus sont écrits de façon portable, mais il n'a tourné que sous Windows 11.
+`python tests/test_config.py`, `python tests/test_lock_sources.py`, `python tests/test_mcp_styles.py` et `python tests/test_versions.py` (hors ligne), `python tests/test_git_remote.py` (réseau pour sa seconde moitié), `python tests/test_uv_build_failure.py` (demande `uv`). **Non testé : Linux et macOS** (aucune machine disponible). Chemins et processus sont écrits de façon portable, mais il n'a tourné que sous Windows 11.
 
 ## Langue
 Anglais et français, choisis d'après le réglage `language` de Claude Code, sinon la langue du système. Pour forcer : `DONT_FORGET_UPDATE_LANG=en|fr` ou `"lang"` dans le fichier de config. Une autre langue ? Ajoute un bloc à la table `MSG` en haut de `scripts/check.py` (une quarantaine de phrases courtes) ; le skill d'audit répond dans la langue que tu parles à Claude.

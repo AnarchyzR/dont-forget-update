@@ -109,6 +109,7 @@ MSG = {
   "summary": "{late} late, {err} error(s), {n} checked.",
   "warn": "Don't forget update: {n} item(s) could not be checked ({items}{more}). Details: python check.py --report. Next try in 1 h.",
   "since": "commits since your version",
+  "renumbered": " (the package changed its numbering: its latest version has a lower number)",
   "how": "Review: /dont-forget-update:audit · Not this version: /dont-forget-update:audit no",
   "one": "Don't forget update: update available for {name} ({type}, {nb}).",
   "many": "Don't forget update: {n} updates available: {items}.",
@@ -161,6 +162,7 @@ MSG = {
   "summary": "{late} en retard, {err} erreur(s), {n} vérifiés.",
   "warn": "Don't forget update : {n} élément(s) n'ont pas pu être vérifiés ({items}{more}). Détail : python check.py --report. Nouvel essai dans 1 h.",
   "since": "commits depuis ta version",
+  "renumbered": " (le paquet a changé de numérotation : sa dernière version a un numéro plus petit)",
   "how": "Voir : /dont-forget-update:audit · Refuser cette version : /dont-forget-update:audit non",
   "one": "Don't forget update : mise à jour disponible pour {name} ({type}, {nb}).",
   "many": "Don't forget update : {n} mises à jour disponibles : {items}.",
@@ -214,7 +216,7 @@ def T(key, **kw):
 # empty credential.helper + no terminal prompt: a private repository fails silently ("not tracked"), never a password window.
 GIT_SAFE = ["-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "core.hooksPath=" + os.devnull,
             "-c", "credential.helper=", "-c", "core.fsmonitor=false", "-c", "core.symlinks=false"]
-GIT_ENV = dict(os.environ, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never", GIT_LFS_SKIP_SMUDGE="1")
+GIT_ENV = dict(os.environ, GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never", GIT_LFS_SKIP_SMUDGE="1")
 
 
 DEADLINE = None  # timestamp set by the startup hook so that no git process outlives the script
@@ -857,11 +859,21 @@ def _pkg_row(kind, name, cur, fetch, url):
         return dict(type=kind, name=name, status="ERROR", detail=T("registry_http", code=e.code), url=url, commits=[], current=cur)
     except Exception as e:
         return dict(type=kind, name=name, status="ERROR", detail=str(e)[:80], url=url, commits=[], current=cur)
+    late, note = last != cur, ""
     try:
-        late = vkey(last) > vkey(cur)
+        PRE = r"(?<=\d)[-.]?(?:a|b|rc|alpha|beta|pre|dev|next|canary)"
+        pre = lambda v: re.search(PRE, v, re.I) is not None
+        base = lambda v: vkey(re.split(PRE, v, maxsplit=1, flags=re.I)[0])  # 1.0.0rc1 and 1.0.0-beta.2 -> (1, 0, 0)
+        if late and base(cur) == base(last):
+            late = pre(cur) and not pre(last)  # 1.0.0-beta.2 -> 1.0.0 is an update, 1.0.0 -> 1.0.0-next.1 is not
+        elif late and base(cur) > base(last):
+            # Installed number higher than the registry's latest: a pre-release on purpose (up to date), or the package
+            # changed its numbering (2025.1.14 -> 2.4.3): then the registry's latest is still the version to move to.
+            late = not pre(cur)
+            note = T("renumbered") if late else ""
     except Exception:
-        late = last != cur
-    return dict(type=kind, name=name, status="LATE" if late else "UPTODATE", detail=f"{cur} → {last}" if late else "", url=url, commits=[], current=cur, head=last)
+        pass
+    return dict(type=kind, name=name, status="LATE" if late else "UPTODATE", detail=f"{cur} → {last}{note}" if late else "", url=url, commits=[], current=cur, head=last)
 
 
 NPM_NAME = r"(?:@[A-Za-z0-9~-][\w.~-]*/)?[A-Za-z0-9~-][\w.~-]*"
