@@ -144,6 +144,8 @@ claude plugin install dont-forget-update@dont-forget-update
 
 Requirements: Python 3 (`python3` or `python` on the PATH), `git`. Optional: `gh` (higher GitHub limit), `uv`, `npm`.
 
+**Built for Claude Code** (startup hook, audit skill, `claude plugin` commands). `scripts/check.py` also runs on its own (`python scripts/check.py --report`). Other AI tools are not tested; contributions are welcome.
+
 ## Your files are somewhere else? Tell it where
 
 By default it looks in `~/.claude` (or `$CLAUDE_CONFIG_DIR`), in `~/.claude.json`, in every project Claude Code already knows about (their `.claude/skills` and `.mcp.json`) and in the current folder. Plugins, skills or MCP files on **another drive or in a custom folder** are invisible until you say so. Create `~/.claude/dont-forget-update.json` (or point `DONT_FORGET_UPDATE_CONFIG` at another file):
