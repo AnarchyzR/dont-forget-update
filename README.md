@@ -106,12 +106,12 @@ GitHub allows **5000 requests/hour** once you are logged in and **60/hour** anon
 Only `GET`-style reads: no upload, no `POST`, no telemetry, no analytics, no account. Be aware that, like any lookup, those registries can see the package names you ask about.
 
 ### What it reads and writes
-- **Reads:** `~/.claude/plugins/*.json`, `~/.claude/skills/*/PROVENANCE.txt` (and `SKILL.md` names), `~/.claude.json` and `.mcp.json` (only the `mcpServers` and `projects` keys, in memory, never printed or sent), `uv tool list`.
+- **Reads:** `~/.claude/plugins/*.json`, the skill folders (`PROVENANCE.txt`, `SKILL.md`, and the files of a skill that declares `metadata.source`), the `npx skills` lock files, `~/.claude.json` and `.mcp.json` (only the `mcpServers` and `projects` keys, in memory, never printed or sent), `uv tool list`.
 - **Writes:** one cache file, `~/.claude/dont-forget-update-cache.json`, the versions you refused (`dont-forget-update-dismissed.json`, only when you say no), skill backups before an update, plus a temp folder during an audit or a late git clone (deleted afterwards).
 - **The check itself writes nothing else.** The audit skill changes something (a plugin, a tool, `~/.claude.json`) only after your explicit OK, with a backup and instructions to undo. Never `sudo`/admin, never runs code from a repository.
 
 ### No malicious code: do not trust us, check
-The whole plugin is **~640 lines of Python (standard library only, no dependency to install)**, one hook file and one skill file. Check it with anything you like, in two minutes:
+The whole plugin is **~1,050 lines of Python (standard library only, no dependency to install)**, one hook file and one skill file. Check it with anything you like, in two minutes:
 
 ```bash
 # expected: nothing
@@ -174,6 +174,21 @@ Missing folders are skipped silently. `python scripts/check.py --report` prints 
 
 If you edited the skill by hand, add a line `local: modified` to `PROVENANCE.txt`: the delay is still reported, but no automatic install is offered, only what changed.
 
+## Skills installed with `npx skills`, or that name their source
+Three ways for a skill to be followed; one row per skill folder, in this order:
+
+1. `PROVENANCE.txt` (above).
+2. The lock files of [`npx skills`](https://github.com/vercel-labs/skills): `~/.agents/.skill-lock.json` (`$XDG_STATE_HOME/skills/.skill-lock.json` if set) and `skills-lock.json` in each project. With a `commit`, that commit is compared; a global entry without one is compared by the git SHA of the skill folder (GitHub only); a project entry without one is `NOT TRACKED`.
+3. `metadata.source` in the SKILL.md frontmatter, an absolute `https` URL ([convention](https://github.com/louis8408/skill-check/blob/main/CONVENTION.md)). **Not an official field**: the agentskills.io specification leaves `metadata` free. Late if the source's `metadata.version` is higher, else if the files differ from the source (updated, or edited by you).
+
+```yaml
+metadata:
+  version: "1.4.0"
+  source: https://github.com/acme/skills/tree/main/skills/deploy
+```
+
+A `metadata.source` is chosen by the skill's author, so checking it sends a read-only request to the host they named (git over https, or one `GET` when the URL is a `SKILL.md` file on another host).
+
 ## When something goes wrong, you are told
 If an item could not be checked (offline, GitHub limit, private repository, slow git server), the session start says so once: *"3 item(s) could not be checked (…). Details: python check.py --report. Next try in 1 h."* A dead git server costs at most ~11 s at startup (the hook is killed at 20 s); the result is cached (12 h, or 1 h when there were errors).
 
@@ -195,7 +210,7 @@ If an item could not be checked (offline, GitHub limit, private repository, slow
 The other findings are `subprocess` calls (`git`, `gh auth token`, `uv tool list`), "unpinned npx" in example text, and a config file the README tells you to create. What the plugin really reads (including `~/.claude.json`) is listed in [What it reads and writes](#what-it-reads-and-writes). Do not take our word for it: run it and read the lines.
 
 ## Tests
-`python tests/test_config.py` (offline), `python tests/test_git_remote.py` (needs network for its second half), `python tests/test_uv_build_failure.py` (needs `uv`). **Not tested: Linux and macOS** (no machine available). Paths and processes are written portably, but it has only been run on Windows 11.
+`python tests/test_config.py` and `python tests/test_lock_sources.py` (offline), `python tests/test_git_remote.py` (needs network for its second half), `python tests/test_uv_build_failure.py` (needs `uv`). **Not tested: Linux and macOS** (no machine available). Paths and processes are written portably, but it has only been run on Windows 11.
 
 ## Language
 English and French, picked from Claude Code's `language` setting, else your system language. Force one with `DONT_FORGET_UPDATE_LANG=en|fr` or `"lang"` in the config file. Another language? Add a block to the `MSG` table at the top of `scripts/check.py` (about 45 short strings); the audit skill answers in whatever language you speak to Claude.

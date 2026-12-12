@@ -19,6 +19,7 @@ conf = tmp / "ug.json"
 conf.write_text(json.dumps({"projects": [str(proj), str(tmp / "absent")], "skills_dirs": [str(perso)], "mcp_files": [str(mcp), str(tmp / "nope.json")], "ignore": ["Mon-Skill"]}))
 
 os.environ["CLAUDE_CONFIG_DIR"] = str(home)
+os.environ["HOME"] = os.environ["USERPROFILE"] = str(tmp)  # ~/.agents of this PC stays out
 os.environ["DONT_FORGET_UPDATE_LANG"] = "en"
 os.environ["DONT_FORGET_UPDATE_CONFIG"] = str(conf)
 os.chdir(tmp)

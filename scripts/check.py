@@ -8,10 +8,12 @@ GitHub API / registries if needed, and prints something only when there is somet
   --backup <skill folder>   copy it OUTSIDE the skills folders before an update, and print where
 Sources: plugins/installed_plugins.json + known_marketplaces.json (GitHub or https git marketplaces) and the
           local copy of Anthropic's catalogue, skills/*/PROVENANCE.txt ("Source : https://<host>/o/r (folder), commit <sha>":
-          GitHub, GitLab, Codeberg, any https git server), `uv tool list`, MCP servers started with `npx pkg@version`.
+          GitHub, GitLab, Codeberg, any https git server), the lock files of `npx skills` (~/.agents/.skill-lock.json,
+          <project>/skills-lock.json), `metadata.source` in SKILL.md, `uv tool list`, MCP servers started with `npx pkg@version`.
+          One row per skill folder: PROVENANCE.txt wins over a lock, a lock over metadata.source.
 Optional token: GITHUB_TOKEN, GH_TOKEN or `gh auth token` (60 requests/h without).
 
-WHERE IT LOOKS (default): $CLAUDE_CONFIG_DIR or ~/.claude (plugins, skills, hooks), ~/.claude.json (MCP servers),
+WHERE IT LOOKS (default): ~/.agents/skills, $CLAUDE_CONFIG_DIR or ~/.claude (plugins, skills, hooks), ~/.claude.json (MCP servers),
   the projects Claude Code knows (keys of ~/.claude.json) and the current folder (.claude/skills, .mcp.json),
   `uv tool list`. If YOUR items live elsewhere (another drive, a custom folder): create ~/.claude/dont-forget-update.json
   (or point DONT_FORGET_UPDATE_CONFIG at another file):
@@ -22,7 +24,7 @@ WHERE IT LOOKS (default): $CLAUDE_CONFIG_DIR or ~/.claude (plugins, skills, hook
    "backup_dir": "D:/skill-backups",               # where --backup copies (default: ~/.claude/dont-forget-update-backups)
    "lang": "en"}                                   # "en" or "fr" (default: Claude Code's "language", else the system)
   A missing folder is skipped silently. `--report` lists the folders actually scanned."""
-import json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
+import base64, functools, hashlib, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
 from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 
@@ -76,7 +78,12 @@ MSG = {
   "u_nosha": "plugin {pid}: no gitCommitSha recorded",
   "u_skill": "skill {name}: no PROVENANCE.txt (local or unknown source)",
   "u_prov": "skill {name}: PROVENANCE.txt unreadable ({why})",
-  "no_url": "no repository URL", "bad_url": "URL refused, only https", "no_commit": "no commit",
+  "lock_bad": "{f}: unreadable lock file",
+  "u_lock": "skill {name} ({f}): {why}", "no_pin": "lock without commit", "src_type": "source type {t}, not git",
+  "bad_value": "unsafe value refused ({k})", "not_installed": "in the lock, not installed",
+  "u_source": "skill {name}: metadata.source refused (only an absolute https URL is read)",
+  "changed": "skill folder changed", "no_folder": "folder not found in the source", "truncated": "repository too large to list",
+  "differs": "differs from the source (updated, or edited locally)", "no_url": "no repository URL", "bad_url": "URL refused, only https", "no_commit": "no commit",
   "local": " (modified locally: no automatic install)",
   "localmsg": "Don't forget update: {items} is late but modified locally, no automatic install.",
   "u_npx": "MCP npx {name}: version not pinned (npx takes the latest, nothing to compare)",
@@ -116,7 +123,12 @@ MSG = {
   "u_nosha": "plugin {pid} : pas de gitCommitSha enregistré",
   "u_skill": "skill {name} : sans PROVENANCE.txt (local ou source inconnue)",
   "u_prov": "skill {name} : PROVENANCE.txt illisible ({why})",
-  "no_url": "pas d'URL de dépôt", "bad_url": "URL refusée, seul https est lu", "no_commit": "pas de commit",
+  "lock_bad": "{f} : fichier lock illisible",
+  "u_lock": "skill {name} ({f}) : {why}", "no_pin": "lock sans commit", "src_type": "type de source {t}, pas git",
+  "bad_value": "valeur piégée refusée ({k})", "not_installed": "dans le lock, pas installé",
+  "u_source": "skill {name} : metadata.source refusée (seule une URL https absolue est lue)",
+  "changed": "dossier du skill modifié", "no_folder": "dossier introuvable dans la source", "truncated": "dépôt trop grand à lister",
+  "differs": "différent de la source (mis à jour, ou modifié en local)", "no_url": "pas d'URL de dépôt", "bad_url": "URL refusée, seul https est lu", "no_commit": "pas de commit",
   "local": " (modifié localement : pas d'installation automatique)",
   "localmsg": "Don't forget update : {items} en retard mais modifié localement, pas d'installation automatique.",
   "u_npx": "MCP npx {name} : version non épinglée (npx prend la dernière, rien à comparer)",
@@ -236,12 +248,12 @@ def _rmtree(path):
     shutil.rmtree(path, ignore_errors=False, onerror=lambda f, p, e: (os.chmod(p, stat.S_IWRITE), f(p)))
 
 
-def compare_git(url, sha, prefix=None):
+def compare_git(url, sha, prefix=None, ref=None):
     """Same contract as compare() for a non-GitHub repository: ls-remote first (light), partial clone only if late."""
     import subprocess, tempfile
     head = ""
     try:
-        r = _git(["ls-remote", url, "HEAD"], timeout=10)
+        r = _git(["ls-remote", url] + ([f"refs/heads/{ref}", f"refs/tags/{ref}"] if ref else ["HEAD"]), timeout=10)
         head = r.stdout.split()[0] if r.returncode == 0 and r.stdout.strip() else ""
         if not re.fullmatch(r"[0-9a-f]{40}", head):
             return dict(status="ERROR", detail=T("private"), url=url, commits=[])
@@ -299,13 +311,13 @@ def compare(repo, sha, prefix=None, to="HEAD"):
     """-> dict(status, detail, url, commits[]). prefix: only count this folder of the repository.
     repo = 'owner/repo' (GitHub) or full https URL (GitLab, git server...)."""
     if repo.startswith("https://"):
-        return compare_git(repo, sha, prefix)
+        return compare_git(repo, sha, prefix, None if to == "HEAD" else to)
     ok = re.fullmatch(r"[\w.-]+/[\w.-]+", repo) and not any(x in (".", "..") for x in repo.split("/"))
-    if not (ok and re.fullmatch(SHA, sha) and (to == "HEAD" or re.fullmatch(SHA, to))):  # these values come from files others can write: never put them in a URL unchecked
+    if not (ok and re.fullmatch(SHA, sha) and ok_ref(to)):  # these values come from files others can write: never put them in a URL unchecked
         return dict(status="ERROR", detail=T("invalid"), url="", commits=[])
-    url = f"https://github.com/{repo}/compare/{sha[:12]}...{to[:12] if to != 'HEAD' else to}"
+    url = f"https://github.com/{repo}/compare/{sha[:12]}...{to[:12] if re.fullmatch(SHA, to) else urllib.parse.quote(to)}"
     try:
-        d = api(f"/repos/{repo}/compare/{sha}...{to}")
+        d = api(f"/repos/{repo}/compare/{sha}...{urllib.parse.quote(to)}")
     except urllib.error.HTTPError as e:
         why = T("rate") if e.code in (403, 429) else T("notfound") if e.code == 404 else f"HTTP {e.code}"
         return dict(status="ERROR", detail=why, url=url, commits=[])
@@ -321,6 +333,281 @@ def compare(repo, sha, prefix=None, to="HEAD"):
     msgs = [c["commit"]["message"].splitlines()[0][:120] for c in d.get("commits", [])][-8:]
     head = d["commits"][-1]["sha"] if d.get("commits") else ""
     return dict(status="LATE", detail=T("commits", n=n) + (T("files_in", k=sum(f.startswith(pre) for f in files), prefix=prefix) if pre else ""), url=url, commits=msgs, head=head)
+
+
+# --- skills from `npx skills` lock files and from metadata.source in SKILL.md ------------------------------------
+# Everything read there was written by third parties: checked before it reaches a URL, a command, or Claude's context.
+def ok_ref(v):
+    return isinstance(v, str) and bool(re.fullmatch(r"\w[\w./+-]{0,200}", v)) and ".." not in v
+
+
+def clean_path(v):
+    """Path of a skill folder (or of its SKILL.md) inside a repository -> the folder ("" = root); None if unsafe."""
+    if not isinstance(v, str) or v.startswith(("/", "\\")):
+        return None
+    parts = [x for x in v.replace("\\", "/").split("/") if x]
+    if parts and parts[-1].lower() == "skill.md":
+        parts.pop()
+    return None if any(x in (".", "..") or not re.fullmatch(r"[\w.@+~-]+", x) for x in parts) else "/".join(parts)
+
+
+@functools.lru_cache(maxsize=None)  # a collection of skills is one request, not one per skill
+def github_tree(repo, ref):
+    return api(f"/repos/{repo}/git/trees/{urllib.parse.quote(ref, safe='')}?recursive=1")
+
+
+def _api_error(e, url):
+    why = (T("rate") if e.code in (403, 429) else T("notfound") if e.code == 404 else f"HTTP {e.code}") if isinstance(e, urllib.error.HTTPError) else str(e)[:80]
+    return dict(status="ERROR", detail=why, url=url, commits=[])
+
+
+def compare_tree(repo, folder_hash, path, ref):
+    """Lock without commit: the git SHA of the skill folder then and now (what `npx skills update` does)."""
+    url = f"https://github.com/{repo}"
+    try:
+        d = github_tree(repo, ref)
+    except Exception as e:
+        return _api_error(e, url)
+    same = ()
+    if not path:  # repository root: asked by ref name, the API's "sha" is the commit, not its tree
+        same = (d.get("sha"),)
+        try:
+            d = dict(d, sha=api(f"/repos/{repo}/commits/{urllib.parse.quote(ref, safe='')}")["commit"]["tree"]["sha"])
+        except Exception as e:
+            return _api_error(e, url)
+    now = d.get("sha") if not path else next((x["sha"] for x in d.get("tree", []) if x.get("type") == "tree" and x.get("path") == path), None)
+    if not now:
+        return dict(status="ERROR", detail=T("truncated" if d.get("truncated") else "no_folder"), url=url, commits=[])
+    late = folder_hash != now and folder_hash not in same
+    return dict(status="LATE" if late else "UPTODATE", detail=T("changed") if late else "", url=url, commits=[], head=now)
+
+
+def skill_meta(text):
+    """(source, version) under `metadata:` in the frontmatter of a SKILL.md, or (None, None). No YAML library."""
+    m = re.match(r"\ufeff?---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|$)", text, re.S)
+    block = re.search(r"^metadata:[ \t]*\r?\n((?:[ \t]+.*(?:\n|$)|[ \t]*\r?\n)+)", m.group(1) + "\n", re.M) if m else None
+    out = {}
+    if block:
+        indent = re.match(r"[ \t]*", block.group(1)).group(0)
+        for k, v in re.findall(rf"^{indent}(source|version):[ \t]*(.*?)[ \t]*\r?$", block.group(1), re.M):
+            v = re.sub(r"\s+#.*$", "", v).strip()
+            out[k] = v[1:-1] if len(v) > 1 and v[0] == v[-1] and v[0] in "\"'" else v
+    return out.get("source"), out.get("version")
+
+
+def parse_source(url):
+    """metadata.source -> dict(repo, ref, path) or dict(file=url) for a lone SKILL.md on another host; None if refused."""
+    if not isinstance(url, str) or not re.fullmatch(r"https://[\w.~%+:/-]+", url) or "/../" in url + "/":
+        return None
+    url = url.rstrip("/")
+    m = re.fullmatch(r"(https://(?:www\.)?github\.com/[\w.-]+/[\w.-]+?)(?:\.git)?(?:/(?:tree|blob)/([^/]+)(/.*)?)?", url) \
+        or re.fullmatch(r"(https://.+?)/-/(?:tree|blob)/([^/]+)(/.*)?", url)  # GitLab
+    if m:
+        repo, ref, path = norm_repo(m.group(1)), m.group(2), clean_path((m.group(3) or "").lstrip("/"))
+    elif url.lower().endswith("/skill.md"):
+        return dict(file=url)
+    else:
+        repo, ref, path = norm_repo(url), None, ""
+    if not repo or path is None or (ref and not ok_ref(ref)):
+        return None
+    return dict(repo=repo, ref=ref or "HEAD", path=path)
+
+
+def blob_sha(data):
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def local_files(folder):
+    skip = lambda x: x.startswith(".") or x in ("__pycache__", "metadata.json", "PROVENANCE.txt")
+    out = {}
+    for d, dirs, files in os.walk(folder):
+        dirs[:] = [x for x in dirs if not skip(x)]
+        for f in files:
+            if not skip(f):
+                p = Path(d) / f
+                out[p.relative_to(folder).as_posix()] = p
+    return out
+
+
+def same_file(p, sha):
+    data = p.read_bytes()
+    return sha in (blob_sha(data), blob_sha(data.replace(b"\r\n", b"\n")))  # a Windows checkout has CRLF
+
+
+def _without_source(text):  # an installer may have added the source line: that is not a local edit
+    text = re.sub(r"^[ \t]+source:.*\n", "", text.replace("\r\n", "\n"), flags=re.M)
+    return re.sub(r"^metadata:[ \t]*\n(?![ \t])", "", text, flags=re.M)
+
+
+def _judge(folder, upstream, read_skill, version, url):
+    """upstream = {path in the skill folder: git blob sha}; read_skill() = the source's SKILL.md."""
+    head = hashlib.sha1(json.dumps(sorted(upstream.items())).encode()).hexdigest()
+    row = dict(status="UPTODATE", detail="", url=url, commits=[], head=head)
+    local = local_files(folder)
+    diff = {f for f in set(local) | set(upstream) if f not in local or f not in upstream or not same_file(local[f], upstream[f])}
+    if not diff:
+        return row
+    theirs = read_skill()
+    last = skill_meta(theirs)[1]
+    if version and last and all(re.fullmatch(r"v?\d+(\.\d+){0,3}([-+][\w.]{1,30})?", v) for v in (version, last)) and vkey(last) > vkey(version):
+        return dict(row, status="LATE", detail=f"{version} → {last}")
+    if diff == {"SKILL.md"} and "SKILL.md" in local and _without_source(local["SKILL.md"].read_text(encoding="utf8", errors="replace")) == _without_source(theirs):
+        return row
+    return dict(row, status="LATE", detail=T("differs"))
+
+
+def _fetch_text(url):
+    class HttpsOnly(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, new):
+            return super().redirect_request(req, fp, code, msg, headers, new) if new.startswith("https://") else None
+    with urllib.request.build_opener(HttpsOnly).open(urllib.request.Request(url, headers={"User-Agent": "dont-forget-update"}), timeout=8) as r:
+        return r.read(1_000_000).decode("utf-8", errors="replace")
+
+
+def compare_source(folder, src, version):
+    folder = Path(folder)
+    url = src.get("file") or (src["repo"] if src["repo"].startswith("https://") else f"https://github.com/{src['repo']}")
+    try:
+        if "file" in src:  # one file is all there is to compare
+            text = _fetch_text(url)
+            mine = folder / "SKILL.md"
+            row = _judge(folder, {**{f: blob_sha(p.read_bytes()) for f, p in local_files(folder).items()}, "SKILL.md": blob_sha(text.replace("\r\n", "\n").encode())}, lambda: text, version, url)
+            return dict(row, head=blob_sha(text.encode())) if mine.is_file() else row
+        repo, ref, path = src["repo"], src["ref"], src["path"]
+        pre = path + "/" if path else ""
+        keep = lambda f: f.startswith(pre) and not any(x.startswith(".") or x in ("__pycache__", "metadata.json") for x in f[len(pre):].split("/"))
+        if repo.startswith("https://"):
+            return _compare_source_git(folder, repo, ref, pre, keep, version)
+        d = github_tree(repo, ref)
+        up = {x["path"][len(pre):]: x["sha"] for x in d.get("tree", []) if x.get("type") == "blob" and keep(x["path"])}
+        if "SKILL.md" not in up:
+            return dict(status="ERROR", detail=T("truncated" if d.get("truncated") else "no_folder"), url=url, commits=[])
+        def read():
+            return base64.b64decode(api(f"/repos/{repo}/git/blobs/{up['SKILL.md']}")["content"]).decode("utf-8", errors="replace")
+        return _judge(folder, up, read, version, url)
+    except Exception as e:
+        return _api_error(e, url)
+
+
+def _compare_source_git(folder, repo, ref, pre, keep, version):
+    import tempfile
+    tmp = tempfile.mkdtemp(prefix="ugit-")
+    try:
+        g = tmp + "/r"
+        if _git(["clone", "--bare", "--filter=blob:none", "--depth=1", "--quiet"] + (["--branch", ref] if ref != "HEAD" else []) + [repo, g], timeout=30).returncode:
+            return dict(status="ERROR", detail=T("private"), url=repo, commits=[])
+        listing = _git(["-c", "core.quotepath=false", "ls-tree", "-r", "HEAD"], cwd=g).stdout
+        up = {f[len(pre):]: meta.split()[2] for meta, f in (l.split("\t", 1) for l in listing.splitlines()) if meta.split()[1] == "blob" and keep(f)}
+        if "SKILL.md" not in up:
+            return dict(status="ERROR", detail=T("no_folder"), url=repo, commits=[])
+        return _judge(folder, up, lambda: _git(["show", f"HEAD:{pre}SKILL.md"], cwd=g).stdout, version, repo)
+    finally:
+        try:
+            _rmtree(tmp)
+        except Exception:
+            pass
+
+
+def global_lock():
+    x = os.environ.get("XDG_STATE_HOME")
+    return Path(x) / "skills/.skill-lock.json" if x else Path.home() / ".agents/.skill-lock.json"
+
+
+def lock_files():
+    """[(lock file, project root or None for the global lock)] that exist."""
+    all_ = [(global_lock(), None)] + [(r / "skills-lock.json", r) for r in project_roots()]
+    return [(f, r) for f, r in all_ if f.is_file()]
+
+
+def install_dir(name):  # same folder name as `npx skills` (sanitizeName)
+    s = re.sub(r"[^a-z0-9._]+", "-", name.lower()).strip(".-")
+    return s if re.search(r"[a-z0-9]", s) else name
+
+
+def lock_entry(e, project):
+    """One lock entry -> (target without name/folder, None) or (None, why it cannot be followed)."""
+    if not isinstance(e, dict):
+        return None, T("bad_value", k="entry")
+    kind = e.get("sourceType")
+    if kind not in ("github", "gitlab", "git"):
+        return None, T("src_type", t=kind if isinstance(kind, str) and re.fullmatch(r"[\w.-]{1,30}", kind) else "?")
+    url = e.get("sourceUrl") or (f"https://github.com/{e.get('source')}" if kind == "github" else e.get("source"))
+    repo = norm_repo(url) if isinstance(url, str) else None
+    if not repo:
+        return None, T("bad_url")
+    ref, commit, path = e.get("ref"), e.get("commit"), e.get("skillPath")
+    path = clean_path(path) if path is not None else None
+    if e.get("skillPath") is not None and path is None:
+        return None, T("bad_value", k="skillPath")
+    if ref and not ok_ref(ref):
+        return None, T("bad_value", k="ref")
+    if commit:
+        if not (isinstance(commit, str) and re.fullmatch(SHA, commit)):
+            return None, T("bad_value", k="commit")
+        return (repo, commit, path or None, {"to": ref or "HEAD"}), None
+    h = e.get("skillFolderHash")
+    if project or not h or path is None or repo.startswith("https://"):
+        return None, T("no_pin")
+    if not (isinstance(h, str) and re.fullmatch(r"[0-9a-f]{40}", h)):
+        return None, T("bad_value", k="skillFolderHash")
+    return (repo, h, path, {"check": "tree", "to": ref or "HEAD"}), None
+
+
+def skill_index():
+    """Every skill folder once -> (targets, what cannot be followed)."""
+    out, skipped, claimed = [], [], set()
+    key = lambda d: str(Path(d).resolve()).lower()
+    roots = skill_roots()
+    for root in roots:
+        for p in sorted(root.glob("*/PROVENANCE.txt")):
+            repo, sha, sub, local, why = provenance(p)
+            if why:
+                skipped.append(T("u_prov", name=p.parent.name, why=why))
+            elif key(p.parent) not in claimed:
+                claimed.add(key(p.parent))
+                out.append(("skill", p.parent.name, repo, sha, sub, {"folder": str(p.parent), **({"local": True} if local else {})}))
+    for f, project in lock_files():
+        label = str(f)
+        try:
+            skills = json.loads(f.read_text(encoding="utf-8-sig"))["skills"]
+            items = sorted(skills.items())
+        except Exception:
+            skipped.append(T("lock_bad", f=label))
+            continue
+        for name, e in items:
+            if not re.fullmatch(r"\w[\w.:@+ -]{0,100}", name):
+                skipped.append(T("u_lock", name="?", f=label, why=T("bad_value", k="name")))
+                continue
+            d = install_dir(name)
+            base = project or Path.home()
+            here = [x for x in (base / ".agents/skills" / d, (project / ".claude" if project else HOME) / "skills" / d) if (x / "SKILL.md").is_file()]
+            if here and all(key(x) in claimed for x in here):
+                continue
+            t, why = lock_entry(e, bool(project))
+            if not here:
+                why = T("not_installed")
+            if why:
+                skipped.append(T("u_lock", name=name, f=label, why=why))
+            else:
+                folder = next(x for x in here if key(x) not in claimed)
+                repo, sha, path, extra = t
+                out.append(("skill", d, repo, sha, path, {**extra, "folder": str(folder), "lock": label, "lock_name": name, "scope": "project" if project else "global"}))
+            claimed.update(key(x) for x in here)  # a copy under .claude/skills is the same skill; an unreadable lock entry is not retried below
+    for root in roots:
+        for p in sorted(root.glob("*/SKILL.md")):
+            d = p.parent
+            if key(d) in claimed:
+                continue
+            claimed.add(key(d))
+            source, version = skill_meta(p.read_text(encoding="utf-8", errors="replace"))
+            src = parse_source(source) if source else None
+            if src:
+                out.append(("skill", d.name, src.get("repo") or src["file"], "", src.get("path"), {"folder": str(d), "check": "source", "source": src, "to": src.get("ref", "HEAD"), "version": version}))
+            elif source:
+                skipped.append(T("u_source", name=d.name))
+            elif not (d / "PROVENANCE.txt").exists():
+                skipped.append(T("u_skill", name=d.name))
+    return out, skipped
 
 
 def anthropic_reviewed():
@@ -376,7 +663,7 @@ def project_roots():
 
 
 def skill_roots():
-    roots = [HOME / "skills"] + [r / ".claude" / "skills" for r in project_roots()] + _paths(user_conf().get("skills_dirs"))
+    roots = [HOME / "skills", Path.home() / ".agents" / "skills"] + [r / d / "skills" for r in project_roots() for d in (".claude", ".agents")] + _paths(user_conf().get("skills_dirs"))
     seen, out = set(), []
     for r in roots:
         try:
@@ -410,7 +697,7 @@ def backup_skill(folder):
     """Copies a skill outside every skills folder (a copy left beside it is loaded as a second skill) -> the new path."""
     import shutil
     src = Path(folder).expanduser().resolve()
-    if not (src / "PROVENANCE.txt").is_file():
+    if not ((src / "PROVENANCE.txt").is_file() or (src / "SKILL.md").is_file()):
         raise ValueError(f"not a tracked skill folder: {src}")
     conf = user_conf().get("backup_dir")
     base = (Path(conf).expanduser() if isinstance(conf, str) and conf else HOME / "dont-forget-update-backups").resolve()
@@ -464,12 +751,7 @@ def targets():
             out.append(("plugin", pid, repo, sha, prefix, {"marketplace": m, "scopes": scopes}))
     for n, repo, sha in uv_tools()[1]:
         out.append(("git-tool", n, repo, sha, None, {}))
-    for root in skill_roots():
-        for p in sorted(root.glob("*/PROVENANCE.txt")):
-            repo, sha, sub, local, why = provenance(p)
-            if not why:
-                out.append(("skill", p.parent.name, repo, sha, sub, {"folder": str(p.parent), **({"local": True} if local else {})}))
-    return out
+    return out + skill_index()[0]
 
 
 def untracked():
@@ -487,14 +769,7 @@ def untracked():
             out.append(T("u_catalog", pid=pid) if not src else T("u_gitsrc", pid=pid) if src.get("source") == "git" else T("u_local", pid=pid, src=src.get("source")))
         elif not any(e.get("gitCommitSha") for e in entries):
             out.append(T("u_nosha", pid=pid))
-    for root in skill_roots():
-        for d in sorted(root.glob("*/SKILL.md")):
-            if not (d.parent / "PROVENANCE.txt").exists():
-                out.append(T("u_skill", name=d.parent.name))
-        for p in sorted(root.glob("*/PROVENANCE.txt")):
-            why = provenance(p)[4]
-            if why:
-                out.append(T("u_prov", name=p.parent.name, why=why))
+    out += skill_index()[1]
     out += uv_tools()[2]
     out += [T("u_npx", name=n) for n in mcp_npx()[1]]
     return out
@@ -594,12 +869,22 @@ def scan_pkgs():
     return [r if r is not None else dict(type=m[0], name=m[1], status="ERROR", detail=T("timeout"), url=m[2], commits=[], current=m[3]) for r, (m, _) in zip(rows, jobs)]
 
 
+def check_target(t):
+    repo, sha, path, x = t[2], t[3], t[4], t[5]
+    if x.get("sync"):
+        return dict(status="UPTODATE", detail=T("sync"), url="", commits=[])
+    if x.get("check") == "source":
+        return compare_source(x["folder"], x["source"], x.get("version"))
+    if x.get("check") == "tree":
+        return compare_tree(repo, sha, path, x["to"])
+    return compare(repo, sha, path, x.get("to", "HEAD"))
+
+
 def scan():
     ts = targets()
-    res = run_all([(lambda t=t: dict(status="UPTODATE", detail=T("sync"), url="", commits=[]) if t[5].get("sync")
-                    else compare(t[2], t[3], t[4], t[5].get("to", "HEAD"))) for t in ts])
+    res = run_all([(lambda t=t: check_target(t)) for t in ts])
     res = [r if r is not None else dict(status="ERROR", detail=T("timeout"), url="", commits=[]) for r in res]
-    rows = [dict(type=t[0], name=t[1], repo=t[2], sha=t[3], path=t[4], **t[5], **r) for t, r in zip(ts, res)] + scan_pkgs()
+    rows = [dict(type=t[0], name=t[1], repo=t[2], sha=t[3], path=t[4], **{k: v for k, v in t[5].items() if k != "source"}, **r) for t, r in zip(ts, res)] + scan_pkgs()
     ign = {str(x).lower() for x in user_conf().get("ignore", []) if isinstance(x, str)}
     return [r for r in rows if r["name"].lower() not in ign and r["name"].split("@")[0].lower() not in ign]
 
@@ -624,7 +909,7 @@ def cached():
 def sig():  # the cache is skipped when installed plugins/skills/MCP versions (or the language) change
     fs = [HOME / "plugins/installed_plugins.json", Path(os.environ.get("DONT_FORGET_UPDATE_CONFIG") or HOME / "dont-forget-update.json")]
     # Claude Code rewrites .claude.json all the time: compare the MCP versions read from it, not its date
-    return [lang(), repr(mcp_npx())] + [str(p.stat().st_mtime_ns) for p in fs if p.exists()] + sorted(f"{d}:{d.stat().st_mtime_ns}" for r in skill_roots() for d in r.glob("*/PROVENANCE.txt"))
+    return [lang(), repr(mcp_npx())] + [str(p.stat().st_mtime_ns) for p in fs if p.exists()] + sorted(f"{d}:{d.stat().st_mtime_ns}" for d in [f for f, _ in lock_files()] + [d for r in skill_roots() for n in ("PROVENANCE.txt", "SKILL.md") for d in r.glob("*/" + n)])
 
 
 def _dismissed():
@@ -718,7 +1003,7 @@ def main():
         os._exit(0)
     # deliberately WITHOUT commit messages: third-party text could hide instructions
     lines = "\n".join(f"- {r['type']} {r['name']}: {r['detail']}" + (" [MODIFIED LOCALLY]" if r.get("local") else "") for r in late)
-    def nb(r): return r["detail"] if r["type"] in ("npm-mcp", "uv-tool") else r["detail"].split(",")[0].replace("commit(s)", T("since"))
+    def nb(r): return r["detail"] if r["type"] in ("npm-mcp", "uv-tool") else r["detail"].split(",")[0].replace("commit(s)", T("since")) if "commit(s)" in r["detail"] else r["detail"]
     def nm(r): return r["name"].rsplit("@", 1)[0] if r["type"] == "plugin" else r["name"]
     auto = [r for r in late if not r.get("local")]
     mine = [f"{nm(r)} ({r['type']}, {nb(r)})" for r in late if r.get("local")]

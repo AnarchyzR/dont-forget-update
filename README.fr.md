@@ -107,12 +107,12 @@ GitHub autorise **5000 requêtes/heure** une fois connecté et **60/heure** en a
 Uniquement des lectures de type `GET` : aucun envoi, aucun `POST`, aucune télémétrie, aucune statistique, aucun compte. À savoir : comme toute recherche, ces registres voient les noms de paquets que tu interroges.
 
 ### Ce qu'il lit et ce qu'il écrit
-- **Lit :** `~/.claude/plugins/*.json`, `~/.claude/skills/*/PROVENANCE.txt` (et les noms des `SKILL.md`), `~/.claude.json` et `.mcp.json` (seulement les clés `mcpServers` et `projects`, en mémoire, jamais affichées ni envoyées), `uv tool list`.
+- **Lit :** `~/.claude/plugins/*.json`, les dossiers de skills (`PROVENANCE.txt`, `SKILL.md`, et les fichiers d'un skill qui déclare `metadata.source`), les fichiers lock de `npx skills`, `~/.claude.json` et `.mcp.json` (seulement les clés `mcpServers` et `projects`, en mémoire, jamais affichées ni envoyées), `uv tool list`.
 - **Écrit :** un fichier de cache, `~/.claude/dont-forget-update-cache.json`, les versions refusées (`dont-forget-update-dismissed.json`, seulement quand tu dis non), les sauvegardes de skills avant mise à jour, plus un dossier temporaire pendant un audit ou un clone git tardif (supprimé ensuite).
 - **La vérification elle-même n'écrit rien d'autre.** Le skill d'audit ne modifie quelque chose (plugin, outil, `~/.claude.json`) qu'après ton accord explicite, avec sauvegarde et mode d'emploi pour annuler. Jamais de `sudo`/administrateur, jamais d'exécution de code d'un dépôt.
 
 ### Pas de code malveillant : ne nous crois pas, vérifie
-Le plugin entier fait **environ 640 lignes de Python (bibliothèque standard uniquement, aucune dépendance à installer)**, un fichier de hook et un fichier de skill. Vérifie-le avec ce que tu veux, en deux minutes :
+Le plugin entier fait **environ 1 050 lignes de Python (bibliothèque standard uniquement, aucune dépendance à installer)**, un fichier de hook et un fichier de skill. Vérifie-le avec ce que tu veux, en deux minutes :
 
 ```bash
 # attendu : rien
@@ -175,6 +175,21 @@ Un dossier absent est ignoré sans erreur. `python scripts/check.py --report` af
 
 Si tu as modifié le skill à la main, ajoute une ligne `local: modifié` dans `PROVENANCE.txt` : le retard est toujours signalé, mais aucune installation automatique n'est proposée, seulement ce qui a changé.
 
+## Skills installés avec `npx skills`, ou qui déclarent leur source
+Trois façons de suivre un skill ; une seule ligne par dossier de skill, dans cet ordre :
+
+1. `PROVENANCE.txt` (ci-dessus).
+2. Les fichiers lock de [`npx skills`](https://github.com/vercel-labs/skills) : `~/.agents/.skill-lock.json` (`$XDG_STATE_HOME/skills/.skill-lock.json` s'il est défini) et `skills-lock.json` dans chaque projet. Avec un `commit`, c'est ce commit qui est comparé ; une entrée globale sans commit est comparée par le SHA git du dossier du skill (GitHub seulement) ; une entrée de projet sans commit est `NON SUIVI`.
+3. `metadata.source` dans le frontmatter de SKILL.md, une URL `https` absolue ([convention](https://github.com/louis8408/skill-check/blob/main/CONVENTION.md)). **Ce n'est pas un champ officiel** : la spécification agentskills.io laisse `metadata` libre. En retard si la `metadata.version` de la source est plus haute, sinon si les fichiers diffèrent de la source (mis à jour, ou modifiés par toi).
+
+```yaml
+metadata:
+  version: "1.4.0"
+  source: https://github.com/acme/skills/tree/main/skills/deploy
+```
+
+Un `metadata.source` est choisi par l'auteur du skill : le vérifier envoie donc une requête en lecture à l'hébergeur qu'il a nommé (git en https, ou un seul `GET` quand l'URL est un fichier `SKILL.md` sur un autre hôte).
+
 ## Quand quelque chose ne va pas, tu es prévenu
 Si un élément n'a pas pu être vérifié (hors ligne, limite GitHub, dépôt privé, serveur git lent), le début de session le dit une fois : *« 3 élément(s) n'ont pas pu être vérifiés (…). Détail : python check.py --report. Nouvel essai dans 1 h. »* Un serveur git mort coûte au plus ~11 s au démarrage (le hook est tué à 20 s) ; le résultat est mis en cache (12 h, ou 1 h s'il y a eu des erreurs).
 
@@ -196,7 +211,7 @@ Si un élément n'a pas pu être vérifié (hors ligne, limite GitHub, dépôt p
 Les autres alertes sont des appels `subprocess` (`git`, `gh auth token`, `uv tool list`), des « npx sans version » dans des exemples, et un fichier de config que le README t'invite à créer. Ce que le plugin lit vraiment (dont `~/.claude.json`) est listé dans [Ce qu'il lit et ce qu'il écrit](#ce-quil-lit-et-ce-quil-écrit). Ne nous crois pas sur parole : lance-le et lis les lignes.
 
 ## Tests
-`python tests/test_config.py` (hors ligne), `python tests/test_git_remote.py` (réseau pour sa seconde moitié), `python tests/test_uv_build_failure.py` (demande `uv`). **Non testé : Linux et macOS** (aucune machine disponible). Chemins et processus sont écrits de façon portable, mais il n'a tourné que sous Windows 11.
+`python tests/test_config.py` et `python tests/test_lock_sources.py` (hors ligne), `python tests/test_git_remote.py` (réseau pour sa seconde moitié), `python tests/test_uv_build_failure.py` (demande `uv`). **Non testé : Linux et macOS** (aucune machine disponible). Chemins et processus sont écrits de façon portable, mais il n'a tourné que sous Windows 11.
 
 ## Langue
 Anglais et français, choisis d'après le réglage `language` de Claude Code, sinon la langue du système. Pour forcer : `DONT_FORGET_UPDATE_LANG=en|fr` ou `"lang"` dans le fichier de config. Une autre langue ? Ajoute un bloc à la table `MSG` en haut de `scripts/check.py` (une quarantaine de phrases courtes) ; le skill d'audit répond dans la langue que tu parles à Claude.

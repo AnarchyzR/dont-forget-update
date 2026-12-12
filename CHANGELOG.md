@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0] - 2026-12-12
+
+- Skills installed with `npx skills` are followed, from its global lock (`~/.agents/.skill-lock.json`, or under `$XDG_STATE_HOME`) and project locks (`skills-lock.json`).
+- Skills that declare `metadata.source` in SKILL.md ([skill-check convention](https://github.com/louis8408/skill-check/blob/main/CONVENTION.md)) are followed.
+- `.agents/skills` folders are scanned. One row per skill: `PROVENANCE.txt`, then lock, then `metadata.source`.
+- What cannot be followed is listed under `NOT TRACKED` with the reason.
+
 ## [0.2.1] - 2026-12-12
 
 - Startup is information only, no question any more: an unattended session is not diverted. Review with `/dont-forget-update:audit`.
