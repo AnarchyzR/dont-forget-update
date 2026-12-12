@@ -1,0 +1,7 @@
+{
+  "name": "dont-forget-update",
+  "version": "0.2.0",
+  "description": "At startup, tells you when a GitHub-installed plugin or skill has updates (with the changelog), then audits the diff for malicious code before you accept the update.",
+  "license": "MIT",
+  "keywords": ["updates", "security", "audit", "plugins", "skills"]
+}

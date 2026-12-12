@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="360" viewBox="0 0 1280 360" role="img" aria-labelledby="t d">
+<title id="t">Don't Forget Update</title>
+<desc id="d">A sleepy cartoon brain forgets its updates: sticky notes and a bell pile up around it while it dozes.</desc>
+<defs>
+  <radialGradient id="glowL" cx="22%" cy="55%" r="45%"><stop offset="0" stop-color="#ff8fa3" stop-opacity=".28"/><stop offset="1" stop-color="#ff8fa3" stop-opacity="0"/></radialGradient>
+  <radialGradient id="glowR" cx="85%" cy="20%" r="40%"><stop offset="0" stop-color="#3dd6c6" stop-opacity=".16"/><stop offset="1" stop-color="#3dd6c6" stop-opacity="0"/></radialGradient>
+  <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#121a2b"/><stop offset="1" stop-color="#0a0f1a"/></linearGradient>
+  <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1.1" fill="#ffffff" opacity=".07"/></pattern>
+  <filter id="soft" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="6" stdDeviation="7" flood-color="#000" flood-opacity=".45"/></filter>
+</defs>
+<rect width="1280" height="360" rx="18" fill="url(#bg)"/>
+<rect width="1280" height="360" rx="18" fill="url(#glowL)"/>
+<rect width="1280" height="360" rx="18" fill="url(#glowR)"/>
+<rect width="1280" height="360" rx="18" fill="url(#dots)"/>
+<rect x="1" y="1" width="1278" height="358" rx="17" fill="none" stroke="#ffffff" stroke-opacity=".08"/>
+
+<!-- notes collantes qui s'empilent, ignorées -->
+<g filter="url(#soft)">
+<g transform="rotate(-14 92.1 85.0) translate(58 46) scale(0.1523)" opacity="1" ><path d="M64 32C28.7 32 0 60.7 0 96L0 416c0 35.3 28.7 64 64 64l224 0 0-112c0-26.5 21.5-48 48-48l112 0 0-224c0-35.3-28.7-64-64-64L64 32zM448 352l-45.3 0L336 352c-8.8 0-16 7.2-16 16l0 66.7 0 45.3 32-32 64-64 32-32z" fill="#ffc857"/></g>
+<g transform="rotate(12 336.6 65.0) translate(306 30) scale(0.1367)" opacity="1" ><path d="M64 32C28.7 32 0 60.7 0 96L0 416c0 35.3 28.7 64 64 64l224 0 0-112c0-26.5 21.5-48 48-48l112 0 0-224c0-35.3-28.7-64-64-64L64 32zM448 352l-45.3 0L336 352c-8.8 0-16 7.2-16 16l0 66.7 0 45.3 32-32 64-64 32-32z" fill="#ffd98a"/></g>
+<g transform="rotate(-8 391.4 171.0) translate(366 142) scale(0.1133)" opacity="0.92" ><path d="M64 32C28.7 32 0 60.7 0 96L0 416c0 35.3 28.7 64 64 64l224 0 0-112c0-26.5 21.5-48 48-48l112 0 0-224c0-35.3-28.7-64-64-64L64 32zM448 352l-45.3 0L336 352c-8.8 0-16 7.2-16 16l0 66.7 0 45.3 32-32 64-64 32-32z" fill="#ffb84a"/></g>
+</g>
+<g font-family="'Segoe UI','Inter','Helvetica Neue',Arial,sans-serif" font-weight="800" fill="#5b3b00" text-anchor="middle">
+  <text x="92.1" y="83.0" font-size="17" transform="rotate(-14 92.1 85.0)">v2.0!</text>
+  <text x="336.6" y="63.0" font-size="16" transform="rotate(12 336.6 65.0)">new!</text>
+  <text x="391.4" y="169.0" font-size="14" transform="rotate(-8 391.4 171.0)">later</text>
+</g>
+
+<!-- cloche qui sonne dans le vide -->
+<g transform="rotate(12 119.9 263.0) translate(98 238) scale(0.0977)" opacity="1" ><path d="M224 0c-17.7 0-32 14.3-32 32l0 19.2C119 66 64 130.6 64 208l0 18.8c0 47-17.3 92.4-48.5 127.6l-7.4 8.3c-8.4 9.4-10.4 22.9-5.3 34.4S19.4 416 32 416l384 0c12.6 0 24-7.4 29.2-18.9s3.1-25-5.3-34.4l-7.4-8.3C401.3 319.2 384 273.9 384 226.8l0-18.8c0-77.4-55-142-128-156.8L256 32c0-17.7-14.3-32-32-32zm45.3 493.3c12-12 18.7-28.3 18.7-45.3l-64 0-64 0c0 17 6.7 33.3 18.7 45.3s28.3 18.7 45.3 18.7s33.3-6.7 45.3-18.7z" fill="#ffd166"/></g>
+<g stroke="#ffd166" stroke-width="3.5" stroke-linecap="round" fill="none" opacity=".75">
+  <path d="M70 250 q-9 14 0 28"/><path d="M58 244 q-15 20 0 40"/>
+  <path d="M170 250 q9 14 0 28"/><path d="M182 244 q15 20 0 40"/>
+</g>
+
+<!-- le cerveau qui dort -->
+<g filter="url(#soft)"><g transform="rotate(0 273.0 187.0) translate(168 82) scale(0.4102)" opacity="1" ><path d="M184 0c30.9 0 56 25.1 56 56l0 400c0 30.9-25.1 56-56 56c-28.9 0-52.7-21.9-55.7-50.1c-5.2 1.4-10.7 2.1-16.3 2.1c-35.3 0-64-28.7-64-64c0-7.4 1.3-14.6 3.6-21.2C21.4 367.4 0 338.2 0 304c0-31.9 18.7-59.5 45.8-72.3C37.1 220.8 32 207 32 192c0-30.7 21.6-56.3 50.4-62.6C80.8 123.9 80 118 80 112c0-29.9 20.6-55.1 48.3-62.1C131.3 21.9 155.1 0 184 0zM328 0c28.9 0 52.6 21.9 55.7 49.9c27.8 7 48.3 32.1 48.3 62.1c0 6-.8 11.9-2.4 17.4c28.8 6.2 50.4 31.9 50.4 62.6c0 15-5.1 28.8-13.8 39.7C493.3 244.5 512 272.1 512 304c0 34.2-21.4 63.4-51.6 74.8c2.3 6.6 3.6 13.8 3.6 21.2c0 35.3-28.7 64-64 64c-5.6 0-11.1-.7-16.3-2.1c-3 28.2-26.8 50.1-55.7 50.1c-30.9 0-56-25.1-56-56l0-400c0-30.9 25.1-56 56-56z" fill="#ff8fa3"/></g></g>
+<!-- visage -->
+<g fill="none" stroke="#3a1420" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M226 188 q15 14 30 0"/><path d="M296 188 q15 14 30 0"/>
+  <path d="M274 224 q9 8 18 0" stroke-width="5"/>
+</g>
+<ellipse cx="226" cy="214" rx="13" ry="8" fill="#ff5d7a" opacity=".55"/><ellipse cx="333" cy="214" rx="13" ry="8" fill="#ff5d7a" opacity=".55"/>
+<circle cx="284" cy="233" r="5" fill="#3a1420" opacity=".0"/>
+<!-- zzz -->
+<g font-family="'Segoe UI','Inter',Arial,sans-serif" font-weight="800" fill="#9bb4ff">
+  <text x="372" y="112" font-size="34" opacity=".95">Z</text>
+  <text x="402" y="82" font-size="26" opacity=".75">z</text>
+  <text x="426" y="58" font-size="19" opacity=".55">z</text>
+</g>
+<!-- bulle de pensée : l'update oubliée -->
+<g>
+  <circle cx="166" cy="96" r="6" fill="#1d2a44" stroke="#3dd6c6" stroke-opacity=".6"/>
+  <circle cx="148" cy="76" r="9" fill="#1d2a44" stroke="#3dd6c6" stroke-opacity=".6"/>
+  <ellipse cx="190" cy="40" rx="62" ry="34" fill="#1d2a44" stroke="#3dd6c6" stroke-opacity=".6" stroke-width="2"/>
+</g>
+<g transform="rotate(0 181.0 38.0) translate(164 21) scale(0.0664)" opacity="0.55" ><path d="M105.1 202.6c7.7-21.8 20.2-42.3 37.8-59.8c62.5-62.5 163.8-62.5 226.3 0L386.3 160 352 160c-17.7 0-32 14.3-32 32s14.3 32 32 32l111.5 0c0 0 0 0 0 0l.4 0c17.7 0 32-14.3 32-32l0-112c0-17.7-14.3-32-32-32s-32 14.3-32 32l0 35.2L414.4 97.6c-87.5-87.5-229.3-87.5-316.8 0C73.2 122 55.6 150.7 44.8 181.4c-5.9 16.7 2.9 34.9 19.5 40.8s34.9-2.9 40.8-19.5zM39 289.3c-5 1.5-9.8 4.2-13.7 8.2c-4 4-6.7 8.8-8.1 14c-.3 1.2-.6 2.5-.8 3.8c-.3 1.7-.4 3.4-.4 5.1L16 432c0 17.7 14.3 32 32 32s32-14.3 32-32l0-35.1 17.6 17.5c0 0 0 0 0 0c87.5 87.4 229.3 87.4 316.7 0c24.4-24.4 42.1-53.1 52.9-83.8c5.9-16.7-2.9-34.9-19.5-40.8s-34.9 2.9-40.8 19.5c-7.7 21.8-20.2 42.3-37.8 59.8c-62.5 62.5-163.8 62.5-226.3 0l-.1-.1L125.6 352l34.4 0c17.7 0 32-14.3 32-32s-14.3-32-32-32L48.4 288c-1.6 0-3.2 .1-4.8 .3s-3.1 .5-4.6 1z" fill="#3dd6c6"/></g>
+<g transform="rotate(0 213.4 37.0) translate(204 22) scale(0.0586)" opacity="0.85" ><path d="M80 160c0-35.3 28.7-64 64-64l32 0c35.3 0 64 28.7 64 64l0 3.6c0 21.8-11.1 42.1-29.4 53.8l-42.2 27.1c-25.2 16.2-40.4 44.1-40.4 74l0 1.4c0 17.7 14.3 32 32 32s32-14.3 32-32l0-1.4c0-8.2 4.2-15.8 11-20.2l42.2-27.1c36.6-23.6 58.8-64.1 58.8-107.7l0-3.6c0-70.7-57.3-128-128-128l-32 0C73.3 32 16 89.3 16 160c0 17.7 14.3 32 32 32s32-14.3 32-32zm80 320a40 40 0 1 0 0-80 40 40 0 1 0 0 80z" fill="#ffffff"/></g>
+<path d="M160 56 L206 24" stroke="#ff5d7a" stroke-width="4" stroke-linecap="round" opacity=".0"/>
+
+<!-- titre -->
+<g font-family="'Segoe UI','Inter','Helvetica Neue',Arial,sans-serif">
+  <text x="520" y="150" font-size="68" font-weight="800" fill="#ffffff" letter-spacing="-1.5">Don't Forget</text>
+  <text x="520" y="224" font-size="68" font-weight="800" fill="#ff8fa3" letter-spacing="-1.5">Update<tspan fill="#3dd6c6">.</tspan></text>
+  <text x="522" y="268" font-size="22" font-weight="500" fill="#c9d4ea">Your plugins, skills, MCP servers and tools go stale.</text>
+  <text x="522" y="298" font-size="22" font-weight="500" fill="#c9d4ea">We remember. We audit the diff. You say yes or no.</text>
+</g>
+<g font-family="'Segoe UI','Inter',Arial,sans-serif" font-size="14" font-weight="700">
+  <rect x="522" y="318" width="170" height="26" rx="13" fill="#ffffff" fill-opacity=".08" stroke="#ffffff" stroke-opacity=".14"/><text x="538" y="336" fill="#e7edf9">read-only by default</text>
+  <rect x="702" y="318" width="190" height="26" rx="13" fill="#ffffff" fill-opacity=".08" stroke="#ffffff" stroke-opacity=".14"/><text x="718" y="336" fill="#e7edf9">runs on YOUR machine</text>
+  <rect x="902" y="318" width="170" height="26" rx="13" fill="#ffffff" fill-opacity=".08" stroke="#ffffff" stroke-opacity=".14"/><text x="918" y="336" fill="#e7edf9">no telemetry, MIT</text>
+</g>
+</svg>

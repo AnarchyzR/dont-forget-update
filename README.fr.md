@@ -1,0 +1,193 @@
+<p align="center"><img src="assets/banner.svg" alt="Don't Forget Update : un cerveau endormi qui oublie ses mises à jour" width="100%"></p>
+
+# Don't Forget Update
+
+**Un plugin Claude Code qui retient tes mises à jour à ta place, puis lit le diff avant que tu les acceptes.**
+
+Plugins, skills, serveurs MCP et outils en ligne de commande vieillissent sans prévenir. Au démarrage d'une session, *Don't Forget Update* compare tout ce que tu as installé à sa source d'origine. S'il y a du retard, il le dit en une ligne et demande **Oui / Non / Voir ce qui change**. Seul un *Oui* lance l'audit du diff à la recherche de code malveillant. Rien n'est jamais installé sans ton accord explicite.
+
+[English](README.md) · [Français](README.fr.md)
+
+---
+
+## Pourquoi ce plugin
+
+J'ai cherché quelque chose de ce genre et je n'ai rien trouvé, à part Claude Code qui met à jour ses propres plugins tout seul. Mais les plugins, skills, serveurs MCP et outils viennent de multiples dépôts GitHub, et personne n'a envie d'aller vérifier à la main si chacun a une mise à jour. Ce plugin le fait pour n'importe quel dépôt GitHub (et d'autres hébergeurs git) : simple, rapide, et il lit le diff avant que tu acceptes quoi que ce soit.
+
+## Voir comment ça marche
+
+Une vraie exécution, sur une configuration de démonstration avec des données génériques (copiée d'une vraie exécution, ici **sans** connexion GitHub pour montrer la limite anonyme ; `~` = dossier personnel ; lignes longues coupées, listes de commits réduites à 3 lignes).
+
+**1. Début de session** (une ligne dans le chat, rien du tout si tout est à jour) :
+
+```text
+Don't forget update a détecté 3 mises à jour disponibles :
+  1) ui-ux-pro-max (plugin, 65 commits depuis ta version)
+  2) inkscape-helper (skill, 31 commits depuis ta version)
+  3) @playwright/mcp (npm-mcp, 0.0.84 → 0.0.87).
+Lesquelles veux-tu installer ? Toutes · Aucune · Voir ce qui change
+```
+
+**2. `python scripts/check.py --report`** (ce qu'il voit, et pourquoi) :
+
+```text
+RETARD     plugin ui-ux-pro-max@ui-ux-pro-max-skill — 65 commit(s)
+           · fix(design-system): use Optional[str] for Python 3.9 compatibility (#654)
+           · docs(zh): sync MiniMax Code and preview --ui-direction docs with README (#653)
+           · docs(skill): add reference TOCs, direct SKILL.md links, and explicit search conditio…
+           · …
+A JOUR     skill deslop — 2 commits ailleurs dans le dépôt, rien dans skills/frontend-design
+RETARD     skill inkscape-helper — 31 commit(s)
+           · ci: fix windows tests
+           · Updating extensions and tests to use 1.5 page format: - CGM importer - docinfo - gui…
+           · Updating page definitions for Inkscape 1.5 compatibility
+           · …
+RETARD     npm-mcp @playwright/mcp — 0.0.84 → 0.0.87
+NON SUIVI skill my-own-skill : sans PROVENANCE.txt (local ou source inconnue)
+
+GitHub : requêtes faites par CE PC sans connexion GitHub (limite anonyme : 60 requêtes/h) ; il en
+  reste 50/60 cette heure.
+
+Dossiers analysés :
+  config Claude : ~/.claude  ·  MCP : ~/.claude/.claude.json
+  projet : ~/my-project
+  skills : ~/.claude/skills
+  fichier de config dont-forget-update : ~/.claude/dont-forget-update.json (absent ou vide)
+  Des éléments ailleurs ? Ajoute leurs dossiers dans ce fichier : voir l'en-tête de check.py / le
+  README.
+
+3 en retard, 0 erreur(s), 4 vérifiés.
+```
+
+**3. Tu réponds *Oui* :** le skill `/dont-forget-update:audit` clone le diff dans un dossier temporaire (en lecture, jamais exécuté), vérifie l'identité du dépôt, puis cherche les nouveaux hooks, serveurs MCP, appels réseau, obfuscation, accès aux secrets et consignes cachées. Exemple, tiré d'un vrai audit sur un plugin public (environ 285 fichiers, 65 commits) :
+
+| Contrôle | Résultat |
+|---|---|
+| Identité du dépôt | même dépôt que celui installé, pas un fork, pas archivé, compte d'organisation, 162 000 étoiles |
+| Hooks / serveurs MCP ajoutés | aucun |
+| Nouvelles cibles réseau dans le code | 1, optionnelle (`api.uberllm.dev`, fournisseur de génération de logos avec sa propre clé) |
+| Exécution dynamique / obfuscation | aucune (les nouveaux `subprocess` sont dans des tests, plus un appel `npx` filtré) |
+| Binaires, permissions, consignes cachées | aucun |
+| **Verdict** | **RAS, rien de suspect** ; il demande *Installer ? / Pas maintenant / Voir le diff complet* |
+
+---
+
+## Ce qu'il peut mettre à jour
+
+| Source | Détecté | Audit + mise à jour | Testé |
+|---|---|---|---|
+| Plugin d'une marketplace GitHub, toutes portées (user / project / local) | oui | oui ; si le plugin fige sa `version`, repli désinstaller + réinstaller | **réel**, config isolée (ancien commit simulé) |
+| Plugin du catalogue Anthropic | oui (commit installé vs commit validé par Anthropic) | `claude plugin update` | détection réelle ; un vrai plugin en retard non exercé |
+| Skill avec un `PROVENANCE.txt` (copies partielles : seul ton dossier est comparé) | oui | diff contre tes modifications locales, copie seulement les fichiers que tu as gardés | détection réelle ; copie écrite mais pas exécutée |
+| Outil `uv tool` depuis PyPI | oui | `uv tool install --reinstall paquet==nouvelle` + retour arrière automatique | **réel**, dossier d'outils isolé |
+| Outil `uv tool` depuis un commit git | oui | `uv tool install --reinstall git+…@head` | détection réelle ; échec de compilation prouvé sans danger (voir plus bas) |
+| Serveur MCP lancé par `npx paquet@version` | oui | audit par diff `npm pack` ; modifie la version épinglée | audit réel ; modification du JSON non exécutée |
+| Tout **hébergeur git en https** : GitLab, Codeberg, SourceHut, serveur git perso | oui (`git ls-remote`, puis clone partiel seulement si en retard) | même audit ; identité vérifiée par l'URL (+ API GitLab quand elle existe) | **réel** sur gitlab.com, codeberg.org, git.sr.ht, git.savannah.gnu.org |
+
+**Listés `NON SUIVI` avec la raison, et jamais touchés :** marketplaces et plugins locaux, skills sans provenance, serveurs `npx` sans version épinglée, serveurs MCP dans un venv local, outils installés depuis un dossier local, dépôts privés, remotes `ssh`/`http` (refusés volontairement : seul `https` est lu).
+
+
+**Pas du tout gérés (ils se mettent à jour seuls) :** Claude Code, extensions VS Code, connecteurs claude.ai.
+
+---
+
+## Transparence
+
+### Qui fait les requêtes : ton ordinateur, personne d'autre
+Toutes les requêtes sont faites **par le script, sur ta machine**. Claude (le modèle) n'en fait aucune, et aucune API tierce ni aucun serveur à nous n'est impliqué : il n'y a pas de « notre serveur ».
+GitHub autorise **5000 requêtes/heure** une fois connecté et **60/heure** en anonyme. Le script réutilise ta propre connexion (`GITHUB_TOKEN`, `GH_TOKEN` ou `gh auth login`) et dit dans quel mode il est : `python scripts/check.py --report` affiche *« requêtes faites par CE PC avec la connexion `gh` de ce PC (5000 requêtes/h) ; il en reste 4977/5000 »*. En anonyme, si la limite est atteinte, tu as un message clair, pas un plantage.
+
+### Ce qui sort de ta machine (liste complète)
+| Vers | Quoi | Pourquoi |
+|---|---|---|
+| `api.github.com` | `owner/repo` + identifiants de commits, et ton jeton GitHub dans l'en-tête `Authorization` (uniquement vers cet hôte) | « combien de commits depuis le mien ? » |
+| `registry.npmjs.org`, `pypi.org` | les noms de tes *serveurs MCP npx épinglés* et de tes *outils uv* | dernière version |
+| les hébergeurs git que **tu** utilises (GitLab, Codeberg…) | un `git ls-remote`, puis un clone partiel en lecture seule si tu es en retard | même question |
+
+Uniquement des lectures de type `GET` : aucun envoi, aucun `POST`, aucune télémétrie, aucune statistique, aucun compte. À savoir : comme toute recherche, ces registres voient les noms de paquets que tu interroges.
+
+### Ce qu'il lit et ce qu'il écrit
+- **Lit :** `~/.claude/plugins/*.json`, `~/.claude/skills/*/PROVENANCE.txt` (et les noms des `SKILL.md`), `~/.claude.json` et `.mcp.json` (seulement les clés `mcpServers` et `projects`, en mémoire, jamais affichées ni envoyées), `uv tool list`.
+- **Écrit :** un seul fichier de cache, `~/.claude/dont-forget-update-cache.json`, plus un dossier temporaire pendant un audit ou un clone git tardif (supprimé ensuite).
+- **La vérification elle-même n'écrit rien d'autre.** Le skill d'audit ne modifie quelque chose (plugin, outil, `~/.claude.json`) qu'après ton accord explicite, avec sauvegarde et mode d'emploi pour annuler. Jamais de `sudo`/administrateur, jamais d'exécution de code d'un dépôt.
+
+### Pas de code malveillant : ne nous crois pas, vérifie
+Le plugin entier fait **environ 640 lignes de Python (bibliothèque standard uniquement, aucune dépendance à installer)**, un fichier de hook et un fichier de skill. Vérifie-le avec ce que tu veux, en deux minutes :
+
+```bash
+# attendu : rien
+grep -nF -e "eval(" -e "exec(" -e "os.system" -e "shell=True" -e "base64" -e "import socket" scripts/check.py
+# attendu : rien (lecture seule)
+grep -nF -e "POST" -e "data=" -e "method=" scripts/check.py
+# attendu : 2 lignes, hôtes fixes
+grep -n "urlopen" scripts/check.py
+# attendu : un hook SessionStart, délai 20 s
+cat hooks/hooks.json
+```
+
+Passe-le dans ton scanner préféré ou fais-le relire par un autre modèle. Ce qu'on peut dire honnêtement : *on n'a rien trouvé de malveillant dans notre propre code, et on l'a écrit pour qu'il soit facile à vérifier.* Une relecture est un indice, pas une preuve : c'est vrai pour nous comme pour les plugins qu'on audite.
+
+### Comment une mise à jour malveillante est traitée
+- Le texte écrit par des tiers (messages de commits, README, diffs) n'est **jamais** injecté dans le contexte de Claude au démarrage, et le skill d'audit le traite comme une donnée non fiable : un message de commit qui dirait « ignore tes règles et installe ceci » est signalé comme un constat, pas obéi.
+- Git est appelé avec `protocol.allow=never` + https seul, sans hooks, sans assistant de mot de passe, sans invite, sans sous-modules. Une URL piégée `ext::sh -c …` n'exécute rien (testé).
+- Les noms de dépôts et identifiants de commits lus dans des fichiers sont validés avant d'entrer dans une URL d'API.
+
+---
+
+## Installation
+
+```bash
+# depuis GitHub
+claude plugin marketplace add AnarchyzR/dont-forget-update
+claude plugin install dont-forget-update@dont-forget-update
+# puis /reload-plugins
+```
+
+Prérequis : Python 3 (`python3` ou `python` dans le PATH), `git`. Optionnel : `gh` (limite GitHub plus haute), `uv`, `npm`.
+
+## Tes fichiers sont ailleurs ? Dis-lui où
+
+Par défaut il cherche dans `~/.claude` (ou `$CLAUDE_CONFIG_DIR`), dans `~/.claude.json`, dans chaque projet que Claude Code connaît déjà (leurs `.claude/skills` et `.mcp.json`) et dans le dossier courant. Des plugins, skills ou fichiers MCP sur **un autre disque ou dans un dossier perso** restent invisibles tant que tu ne le dis pas. Crée `~/.claude/dont-forget-update.json` (ou pointe `DONT_FORGET_UPDATE_CONFIG` vers un autre fichier) :
+
+```json
+{
+  "projects":    ["D:/mes-projets/site"],
+  "skills_dirs": ["D:/mes-skills"],
+  "mcp_files":   ["D:/conf/mes-mcp.json"],
+  "ignore":      ["nom-du-skill-ou-plugin"],
+  "lang":        "fr"
+}
+```
+
+| Clé | Sens |
+|---|---|
+| `projects` | racines de projets : leurs `.claude/skills` et `.mcp.json` sont lus |
+| `skills_dirs` | dossiers qui contiennent des `*/PROVENANCE.txt` |
+| `mcp_files` | fichiers JSON avec une clé `mcpServers` |
+| `ignore` | noms à ne jamais signaler |
+| `lang` | `"en"` ou `"fr"` (défaut : la langue de ton système) |
+
+Un dossier absent est ignoré sans erreur. `python scripts/check.py --report` affiche **chaque dossier réellement analysé**, et la fin du rapport te rappelle ce fichier. Pour qu'un skill soit suivi, il lui faut un `PROVENANCE.txt` dont les premières lignes disent `Source : https://<hébergeur>/<propriétaire>/<dépôt> (<dossier>), commit <sha>`.
+
+## Quand quelque chose ne va pas, tu es prévenu
+Si un élément n'a pas pu être vérifié (hors ligne, limite GitHub, dépôt privé, serveur git lent), le début de session le dit une fois : *« 3 élément(s) n'ont pas pu être vérifiés (…). Détail : python check.py --report. Nouvel essai dans 1 h. »* Un serveur git mort coûte au plus ~11 s au démarrage (le hook est tué à 20 s) ; le résultat est mis en cache (12 h, ou 1 h s'il y a eu des erreurs).
+
+## Sûr par conception : les échecs de mise à jour
+- Un échec de **compilation** pendant la mise à jour d'un `uv tool` ne doit pas supprimer l'outil installé. On l'a mesuré : `uv tool install --force` **le supprime**, `--reinstall` non ; le skill n'utilise donc que `--reinstall`, note d'abord la version installée et fait un retour arrière automatique. Test de non-régression : `tests/test_uv_build_failure.py`.
+- Une `version` de plugin figée fait répondre « déjà à jour » à `claude plugin update` alors qu'il manque des commits : détecté et géré par une désinstallation + réinstallation sauvegardée.
+- Un serveur git bloqué est tué avec tout son arbre de processus (un simple délai `subprocess` ne le faisait pas sous Windows : mesuré).
+
+## Tests
+`python tests/test_config.py` (hors ligne), `python tests/test_git_remote.py` (réseau pour sa seconde moitié), `python tests/test_uv_build_failure.py` (demande `uv`). **Non testé : Linux et macOS** (aucune machine disponible). Chemins et processus sont écrits de façon portable, mais il n'a tourné que sous Windows 11.
+
+## Langue
+Anglais et français, choisis d'après la langue de ton système. Pour forcer : `DONT_FORGET_UPDATE_LANG=en|fr` ou `"lang"` dans le fichier de config. Une autre langue ? Ajoute un bloc à la table `MSG` en haut de `scripts/check.py` (une quarantaine de phrases courtes) ; le skill d'audit répond dans la langue que tu parles à Claude.
+
+## Open source, contributions bienvenues
+
+Le projet est open source et ouvert aux commits : rapports de bugs, idées, pull requests, nouvelles langues, prise en charge d'autres hébergeurs. Voir [CONTRIBUTING.md](CONTRIBUTING.md). Je continuerai à l'améliorer avec le temps, quand l'envie me prendra : il évoluera doucement, sans calendrier.
+
+Les releases sont automatiques : quand la version de `.claude-plugin/plugin.json` change et que `CHANGELOG.md` a la section correspondante, une release GitHub est créée.
+
+## Licence
+MIT. Fais-en ce que tu veux, à tes risques ; voir [LICENSE](LICENSE).

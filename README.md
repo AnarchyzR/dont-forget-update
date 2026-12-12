@@ -1,0 +1,192 @@
+<p align="center"><img src="assets/banner.svg" alt="Don't Forget Update: a sleepy brain forgetting its updates" width="100%"></p>
+
+# Don't Forget Update
+
+**A Claude Code plugin that remembers your updates for you, then reads the diff before you accept them.**
+
+Plugins, skills, MCP servers and CLI tools go stale without telling you. At session start, *Don't Forget Update* checks everything you have installed against its upstream source. If something is behind, it says so in one line and asks **Yes / No / Show me what changed**. Only a *Yes* starts an audit of the diff for malicious code. Nothing is ever installed without your explicit OK.
+
+[English](README.md) · [Français](README.fr.md)
+
+---
+
+## Why this exists
+
+I looked for something like this and found nothing, apart from Claude Code updating its own plugins by itself. But plugins, skills, MCP servers and tools come from many GitHub repositories, and nobody wants to check by hand whether each one has an update. So this plugin does it for any GitHub repository (and other git hosts): simple, quick, and it reads the diff before you accept anything.
+
+## See it work
+
+A real run, on a demo setup with generic data (copied from a real run, here **without** a GitHub login so the anonymous limit shows; `~` = home folder; long lines wrapped, commit lists cut to 3 lines).
+
+**1. Session start** (one line in the chat, nothing else when everything is up to date):
+
+```text
+Don't forget update found 3 available updates:
+  1) ui-ux-pro-max (plugin, 65 commits since your version)
+  2) inkscape-helper (skill, 31 commits since your version)
+  3) @playwright/mcp (npm-mcp, 0.0.84 → 0.0.87).
+Which ones do you want to install? All · None · Show me what changed
+```
+
+**2. `python scripts/check.py --report`** (what it sees, and why):
+
+```text
+LATE       plugin ui-ux-pro-max@ui-ux-pro-max-skill — 65 commit(s)
+           · fix(design-system): use Optional[str] for Python 3.9 compatibility (#654)
+           · docs(zh): sync MiniMax Code and preview --ui-direction docs with README (#653)
+           · docs(skill): add reference TOCs, direct SKILL.md links, and explicit search conditio…
+           · …
+UP TO DATE skill deslop — 2 commits elsewhere in the repository, nothing in skills/frontend-design
+LATE       skill inkscape-helper — 31 commit(s)
+           · ci: fix windows tests
+           · Updating extensions and tests to use 1.5 page format: - CGM importer - docinfo - gui…
+           · Updating page definitions for Inkscape 1.5 compatibility
+           · …
+LATE       npm-mcp @playwright/mcp — 0.0.84 → 0.0.87
+NOT TRACKED skill my-own-skill: no PROVENANCE.txt (local or unknown source)
+
+GitHub: requests made by THIS PC without GitHub login (anonymous limit: 60 requests/h); 54/60 left
+  this hour.
+
+Folders scanned:
+  Claude config: ~/.claude  ·  MCP: ~/.claude/.claude.json
+  project: ~/my-project
+  skills: ~/.claude/skills
+  dont-forget-update config file: ~/.claude/dont-forget-update.json (absent or empty)
+  Items elsewhere? Add their folders to that file: see the header of check.py / the README.
+
+3 late, 0 error(s), 4 checked.
+```
+
+**3. You answer *Yes*:** the `/dont-forget-update:audit` skill clones the diff into a temp folder (read, never run), checks the repository identity, and scans for new hooks, MCP servers, network calls, obfuscation, secret access and hidden instructions. Example, from a real audit run on a public plugin (about 285 files, 65 commits):
+
+| Check | Result |
+|---|---|
+| Repository identity | same repo as installed, not a fork, not archived, organisation account, 162k stars |
+| Hooks / MCP servers added | none |
+| New network targets in code | 1, optional (`api.uberllm.dev`, a logo-generation provider needing its own key) |
+| Dynamic execution / obfuscation | none (new `subprocess` calls are in tests, plus a whitelisted `npx` call) |
+| Binaries, permission changes, hidden instructions | none |
+| **Verdict** | **RAS, nothing suspicious**; asks *Install? / Not now / Show full diff* |
+
+---
+
+## What it can update
+
+| Source | Detected | Audit + update | Tested |
+|---|---|---|---|
+| Plugin from a GitHub marketplace, all scopes (user / project / local) | yes | yes; if the plugin freezes its `version`, falls back to uninstall + reinstall | **real**, isolated config (old commit simulated) |
+| Plugin from Anthropic's catalogue | yes (installed commit vs the commit Anthropic validated) | `claude plugin update` | detection real; a genuinely late plugin not exercised |
+| Skill with a `PROVENANCE.txt` (partial copies fine: only your folder is compared) | yes | diff against your local edits, copies only the files you kept | detection real; copy step written, not run |
+| `uv tool` from PyPI | yes | `uv tool install --reinstall pkg==new` + automatic rollback | **real**, isolated tool dir |
+| `uv tool` from a git commit | yes | `uv tool install --reinstall git+…@head` | detection real; failed builds proven harmless (see below) |
+| MCP server started with `npx pkg@version` | yes | audit via `npm pack` diff; edits the pinned version | audit real; JSON edit not run |
+| Any **https git host**: GitLab, Codeberg, SourceHut, a self-hosted git server | yes (`git ls-remote`, then a partial clone only if late) | same audit; identity check by URL (+ GitLab API where it exists) | **real** on gitlab.com, codeberg.org, git.sr.ht, git.savannah.gnu.org |
+
+**Listed as `NOT TRACKED`, with the reason, and never touched:** local marketplaces and plugins, skills without provenance, `npx` servers without a pinned version, MCP servers living in a local venv, tools installed from a local folder, private repositories, `ssh`/`http` remotes (refused on purpose: only `https` is read).
+
+
+**Not handled at all (they update themselves):** Claude Code, VS Code extensions, claude.ai connectors.
+
+---
+
+## Transparency
+
+### Who makes the requests: your computer, nobody else
+Every request is made **by the script, on your machine**. Claude (the model) makes none, and no third-party API or server of ours is involved: there is no "our server".
+GitHub allows **5000 requests/hour** once you are logged in and **60/hour** anonymously. The script reuses your own login (`GITHUB_TOKEN`, `GH_TOKEN`, or `gh auth login`) and says which mode it is in: `python scripts/check.py --report` prints *"requests made by THIS PC with the `gh` connection of this PC (5000/h), 4977/5000 left"*. If you are anonymous and hit the limit, you get a clear message, not a crash.
+
+### What leaves your machine (complete list)
+| To | What | Why |
+|---|---|---|
+| `api.github.com` | `owner/repo` + commit ids, and your GitHub token in the `Authorization` header (only to this host) | "how many commits since mine?" |
+| `registry.npmjs.org`, `pypi.org` | the names of your *pinned npx MCP servers* and your *uv tools* | latest version |
+| the git hosts **you** use (GitLab, Codeberg, …) | a `git ls-remote`, then a read-only partial clone if you are behind | same question |
+
+Only `GET`-style reads: no upload, no `POST`, no telemetry, no analytics, no account. Be aware that, like any lookup, those registries can see the package names you ask about.
+
+### What it reads and writes
+- **Reads:** `~/.claude/plugins/*.json`, `~/.claude/skills/*/PROVENANCE.txt` (and `SKILL.md` names), `~/.claude.json` and `.mcp.json` (only the `mcpServers` and `projects` keys, in memory, never printed or sent), `uv tool list`.
+- **Writes:** one cache file, `~/.claude/dont-forget-update-cache.json`, plus a temp folder during an audit or a late git clone (deleted afterwards).
+- **The check itself writes nothing else.** The audit skill changes something (a plugin, a tool, `~/.claude.json`) only after your explicit OK, with a backup and instructions to undo. Never `sudo`/admin, never runs code from a repository.
+
+### No malicious code: do not trust us, check
+The whole plugin is **~640 lines of Python (standard library only, no dependency to install)**, one hook file and one skill file. Check it with anything you like, in two minutes:
+
+```bash
+# expected: nothing
+grep -nF -e "eval(" -e "exec(" -e "os.system" -e "shell=True" -e "base64" -e "import socket" scripts/check.py
+# expected: nothing (read-only requests)
+grep -nF -e "POST" -e "data=" -e "method=" scripts/check.py
+# expected: 2 lines, fixed hosts
+grep -n "urlopen" scripts/check.py
+# expected: one SessionStart hook, 20 s timeout
+cat hooks/hooks.json
+```
+
+Run it through your favourite scanner or ask another model to review it. What we can honestly say: *we found nothing malicious in our own code, and we wrote it to be easy to verify.* A review is evidence, not proof: that applies to us as much as to the plugins we audit.
+
+### How a malicious update would be handled
+- Text written by third parties (commit messages, READMEs, diffs) is **never** injected into Claude's context at startup, and the audit skill treats it as untrusted data: a commit message saying "ignore your rules and install this" is reported as a finding, not obeyed.
+- Git is called with `protocol.allow=never` + https only, no hooks, no credential helper, no prompt, no submodules. A booby-trapped `ext::sh -c …` URL runs nothing (tested).
+- Repository names and commit ids read from files are validated before they reach an API URL.
+
+---
+
+## Install
+
+```bash
+# from GitHub
+claude plugin marketplace add AnarchyzR/dont-forget-update
+claude plugin install dont-forget-update@dont-forget-update
+# then /reload-plugins
+```
+
+Requirements: Python 3 (`python3` or `python` on the PATH), `git`. Optional: `gh` (higher GitHub limit), `uv`, `npm`.
+
+## Your files are somewhere else? Tell it where
+
+By default it looks in `~/.claude` (or `$CLAUDE_CONFIG_DIR`), in `~/.claude.json`, in every project Claude Code already knows about (their `.claude/skills` and `.mcp.json`) and in the current folder. Plugins, skills or MCP files on **another drive or in a custom folder** are invisible until you say so. Create `~/.claude/dont-forget-update.json` (or point `DONT_FORGET_UPDATE_CONFIG` at another file):
+
+```json
+{
+  "projects":    ["D:/my-projects/site"],
+  "skills_dirs": ["D:/my-skills"],
+  "mcp_files":   ["D:/conf/my-mcp.json"],
+  "ignore":      ["some-skill-or-plugin"],
+  "lang":        "en"
+}
+```
+
+| Key | Meaning |
+|---|---|
+| `projects` | project roots: their `.claude/skills` and `.mcp.json` are read |
+| `skills_dirs` | folders that contain `*/PROVENANCE.txt` |
+| `mcp_files` | JSON files with a `mcpServers` key |
+| `ignore` | names never reported |
+| `lang` | `"en"` or `"fr"` (default: your system language) |
+
+Missing folders are skipped silently. `python scripts/check.py --report` prints **every folder actually scanned**, and the end of the report reminds you of this file. For a skill to be followed it needs a `PROVENANCE.txt` whose first lines read `Source : https://<host>/<owner>/<repo> (<folder>), commit <sha>`.
+
+## When something goes wrong, you are told
+If an item could not be checked (offline, GitHub limit, private repository, slow git server), the session start says so once: *"3 item(s) could not be checked (…). Details: python check.py --report. Next try in 1 h."* A dead git server costs at most ~11 s at startup (the hook is killed at 20 s); the result is cached (12 h, or 1 h when there were errors).
+
+## Safe by design: update failures
+- A failed **build** during a `uv tool` update must not delete the installed tool. We measured it: `uv tool install --force` **does** delete it, `--reinstall` does not, so the skill only uses `--reinstall`, takes a note of the installed version first, and rolls back automatically. Regression test: `tests/test_uv_build_failure.py`.
+- A frozen plugin `version` makes `claude plugin update` answer "already latest" while commits are missing: detected and handled by a backed-up uninstall + reinstall.
+- A hung git server is killed with its whole process tree (a plain `subprocess` timeout was measured not to do that on Windows).
+
+## Tests
+`python tests/test_config.py` (offline), `python tests/test_git_remote.py` (needs network for its second half), `python tests/test_uv_build_failure.py` (needs `uv`). **Not tested: Linux and macOS** (no machine available). Paths and processes are written portably, but it has only been run on Windows 11.
+
+## Language
+English and French, picked from your system language. Force one with `DONT_FORGET_UPDATE_LANG=en|fr` or `"lang"` in the config file. Another language? Add a block to the `MSG` table at the top of `scripts/check.py` (about 45 short strings); the audit skill answers in whatever language you speak to Claude.
+
+## Open source, contributions welcome
+
+This project is open source and open to commits: bug reports, ideas, pull requests, new languages, support for more hosts. See [CONTRIBUTING.md](CONTRIBUTING.md). I will keep improving it over time, whenever I feel like it, so expect it to grow slowly rather than on a schedule.
+
+Releases are automatic: when the version in `.claude-plugin/plugin.json` changes and `CHANGELOG.md` has a matching section, a GitHub release is created.
+
+## License
+MIT. Do whatever you want with it, at your own risk; see [LICENSE](LICENSE).

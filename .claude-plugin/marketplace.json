@@ -1,0 +1,14 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "dont-forget-update",
+  "description": "Don't Forget Update: update notices and pre-install audit for plugins and skills.",
+  "owner": { "name": "dont-forget-update" },
+  "plugins": [
+    {
+      "name": "dont-forget-update",
+      "description": "Startup notice for plugin/skill updates, with a malicious-code audit of the diff before installing.",
+      "source": "./",
+      "category": "security"
+    }
+  ]
+}

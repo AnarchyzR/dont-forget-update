@@ -1,0 +1,38 @@
+# Publishes a GitHub release whenever the version in .claude-plugin/plugin.json has no tag yet.
+# Bump the version + add a "## [x.y.z]" section to CHANGELOG.md, push: the release follows.
+name: release
+
+on:
+  push:
+    branches: [main]
+    paths: [".claude-plugin/plugin.json", "CHANGELOG.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read version and changelog section
+        id: v
+        run: |
+          V=$(jq -r .version .claude-plugin/plugin.json)
+          [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "bad version: $V"; exit 1; }
+          awk -v v="$V" '$0 ~ "^## \\[" v "\\]" {on=1; next} /^## \[/ {on=0} on' CHANGELOG.md > notes.md
+          [ -s notes.md ] || { echo "CHANGELOG.md has no section [$V]: add one, then push again"; exit 1; }
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+
+      - name: Create the release if its tag does not exist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ steps.v.outputs.version }}
+        run: |
+          if gh release view "v$V" >/dev/null 2>&1; then
+            echo "v$V already released, nothing to do"
+          else
+            gh release create "v$V" --target "$GITHUB_SHA" --title "Don't Forget Update $V" --notes-file notes.md --latest
+          fi
