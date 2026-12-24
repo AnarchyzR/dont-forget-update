@@ -50,6 +50,10 @@ for text, why in (("source: http://github.com/o/r, commit abcdef1234567", "URL r
     prov.write_text(text)
     assert any("mon-skill" in u and why in u for u in check.untracked()), (text, check.untracked())
     assert not [x for x in check.targets() if x[1] == "mon-skill"], text
+# folder in parentheses: any folder, but a lone word only if it is the skill's own name (else a branch, a licence...)
+for text, want in (("tools/my-skill", "tools/my-skill"), ("mon-skill", "mon-skill"), ("main", None), ("../../x", None), ("a/skills/b", "a/skills/b")):
+    prov.write_text(f"Source : https://github.com/o/r ({text}), commit abcdef1234567")
+    assert check.provenance(prov)[2] == want, (text, check.provenance(prov))
 a, b = check.backup_skill(prov.parent), check.backup_skill(prov.parent)
 assert a.parent == (home / "dont-forget-update-backups").resolve() and a != b and (a / "SKILL.md").exists(), (a, b)
 assert [p.name for p in perso.iterdir()] == ["mon-skill"], "backup left beside the skill"

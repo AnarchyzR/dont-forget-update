@@ -11,7 +11,7 @@ Sources: plugins/installed_plugins.json + known_marketplaces.json (GitHub or htt
           GitHub, GitLab, Codeberg, any https git server), the lock files of `npx skills` (~/.agents/.skill-lock.json,
           <project>/skills-lock.json), `metadata.source` in SKILL.md, `uv tool list`, MCP servers started with `npx pkg@version`.
           One row per skill folder: PROVENANCE.txt wins over a lock, a lock over a git clone, a clone over metadata.source.
-          MCP servers: npx/bunx/pnpm dlx/yarn dlx/npm exec, node + local node_modules, uvx, python -m in a venv; every
+          MCP servers (of the configs, and shipped in plugins: in --report only): npx/bunx/pnpm dlx/yarn dlx/npm exec, node + local node_modules, uvx, python -m in a venv; every
           other one is listed as NOT TRACKED with the reason. No command found in a config is ever run.
 Optional token: GITHUB_TOKEN, GH_TOKEN or `gh auth token` (60 requests/h without).
 
@@ -29,34 +29,29 @@ WHERE IT LOOKS (default): ~/.agents/skills, $CLAUDE_CONFIG_DIR or ~/.claude (plu
    "backup_dir": "D:/skill-backups",               # where --backup copies (default: ~/.claude/dont-forget-update-backups)
    "lang": "en"}                                   # "en" or "fr" (default: Claude Code's "language", else the system)
   A missing folder is skipped silently. `--report` lists the folders actually scanned."""
-import base64, functools, hashlib, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
+import base64, functools, hashlib, json, os, re, sys, threading, time, urllib.error, urllib.parse, urllib.request
 from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 
 HOME = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
 CACHE = HOME / "dont-forget-update-cache.json"
 TTL = 12 * 3600
-TOKEN_SRC = None  # message key: tok_none / tok_env / tok_gh
 
 
-def _gh_token():
-    global TOKEN_SRC
+@functools.lru_cache(maxsize=None)
+def token():
+    """-> (GitHub token or None, message key saying where it comes from). Not read when the cache answers."""
     t = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
     if t:
-        TOKEN_SRC = "tok_env"
-        return t
+        return t, "tok_env"
     try:  # fallback: the `gh` login already done (5000 requests/h instead of 60)
         import subprocess
-        t = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True, timeout=5).stdout.strip() or None
-        if t:
-            TOKEN_SRC = "tok_gh"
-        return t
+        t = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True, timeout=_budget(5)).stdout.strip()
+        return (t, "tok_gh") if t else (None, "tok_none")
     except Exception:
-        return None
+        return None, "tok_none"
 
 
-TOKEN = _gh_token()
-TOKEN_SRC = TOKEN_SRC or "tok_none"
 SHA = r"[0-9a-f]{7,40}"
 
 # --- language: DONT_FORGET_UPDATE_LANG=en|fr, else "lang" in the config file, else "language" in Claude Code's settings.json, else the system language
@@ -81,6 +76,9 @@ MSG = {
   "u_gitsrc": "plugin {pid}: git source refused (ssh/http/ext: only https is read)",
   "u_local": "plugin {pid}: marketplace {src} (local source, nothing to compare)",
   "u_nosha": "plugin {pid}: no gitCommitSha recorded",
+  "auto": " (Claude Code updates it by itself, before any audit)", "via": " (shipped in the plugin {p}: its author updates it)",
+  "u_plugin": "plugin {pid}: {why}", "not_listed": "its source is not readable in the local copy of the marketplace",
+  "ahead": "installed version newer than the registry's latest ({last})", "bad_version": "the registry answered an invalid version",
   "u_skill": "skill {name}: no PROVENANCE.txt (local or unknown source)",
   "u_prov": "skill {name}: PROVENANCE.txt unreadable ({why})",
   "lock_bad": "{f}: unreadable lock file",
@@ -134,6 +132,9 @@ MSG = {
   "u_gitsrc": "plugin {pid} : source git refusée (ssh/http/ext : seul https est lu)",
   "u_local": "plugin {pid} : marketplace {src} (source locale, rien à comparer)",
   "u_nosha": "plugin {pid} : pas de gitCommitSha enregistré",
+  "auto": " (Claude Code le met à jour seul, avant tout audit)", "via": " (livré dans le plugin {p} : c'est son auteur qui le met à jour)",
+  "u_plugin": "plugin {pid} : {why}", "not_listed": "source illisible dans la copie locale de la marketplace",
+  "ahead": "version installée plus récente que la dernière du registre ({last})", "bad_version": "le registre a répondu une version invalide",
   "u_skill": "skill {name} : sans PROVENANCE.txt (local ou source inconnue)",
   "u_prov": "skill {name} : PROVENANCE.txt illisible ({why})",
   "lock_bad": "{f} : fichier lock illisible",
@@ -274,8 +275,11 @@ def compare_git(url, sha, prefix=None, ref=None):
     import subprocess, tempfile
     head = ""
     try:
-        r = _git(["ls-remote", url] + ([f"refs/heads/{ref}", f"refs/tags/{ref}"] if ref else ["HEAD"]), timeout=10)
-        head = r.stdout.split()[0] if r.returncode == 0 and r.stdout.strip() else ""
+        if re.fullmatch(r"[0-9a-f]{40}", ref or ""):  # the target is a commit: nothing to ask the server
+            head = ref
+        else:
+            r = _git(["ls-remote", url] + ([f"refs/heads/{ref}", f"refs/tags/{ref}"] if ref else ["HEAD"]), timeout=10)
+            head = r.stdout.split()[0] if r.returncode == 0 and r.stdout.strip() else ""
         if not re.fullmatch(r"[0-9a-f]{40}", head):
             return dict(status="ERROR", detail=T("private"), url=url, commits=[])
         if head.startswith(sha[:7]) or sha.startswith(head[:7]):
@@ -312,18 +316,30 @@ def compare_git(url, sha, prefix=None, ref=None):
 
 def run_all(jobs, timeout=14):
     """Runs functions in parallel with a global deadline (the startup hook is killed at 20 s); None if not finished."""
-    ex = ThreadPoolExecutor(6)
+    ex = ThreadPoolExecutor(12)
     futs = [ex.submit(j) for j in jobs]
-    wait(futs, timeout=timeout)
+    wait(futs, timeout=_budget(timeout))
     out = [f.result() if f.done() and f.exception() is None else None for f in futs]
     ex.shutdown(wait=False, cancel_futures=True)
     return out
 
 
+def once(f):
+    """lru_cache for threads: the second caller waits for the first one's answer instead of asking again. Errors are not kept."""
+    cached, locks = functools.lru_cache(maxsize=None)(f), {}
+
+    @functools.wraps(f)
+    def g(*a):
+        with locks.setdefault(a, threading.Lock()):
+            return cached(*a)
+    return g
+
+
+@once  # 26 skills of one collection at the same commit: one request, not 26 (60 an hour without login)
 def api(path):
     h = {"User-Agent": "dont-forget-update", "Accept": "application/vnd.github+json"}
-    if TOKEN:
-        h["Authorization"] = "Bearer " + TOKEN
+    if token()[0]:
+        h["Authorization"] = "Bearer " + token()[0]
     with urllib.request.urlopen(urllib.request.Request("https://api.github.com" + path, headers=h), timeout=8) as r:
         return json.load(r)
 
@@ -672,18 +688,127 @@ def skill_index():
 
 
 def anthropic_reviewed():
-    """Anthropic's local catalogue -> {name: (repo, validated commit, folder)} (refreshed by Claude Code itself)."""
+    """Anthropic's local catalogue -> {entry name: (repo, validated commit, folder)} (refreshed by Claude Code itself)."""
     try:
         d = json.loads((HOME / "plugins/plugin-directory-cache-v2.json").read_text(encoding="utf8"))
     except Exception:
         return {}
+    names = d.get("entryNames") or {}
     out = {}
     for l in d.get("listings", []):
         repo = (l.get("source") or {}).get("repository") or {}
         m = re.match(r"https://github\.com/([\w.-]+/[\w.-]+?)(?:\.git)?/?$", repo.get("url", ""))
         if m and repo.get("reviewed_commit"):
-            out[re.sub(r"[^a-z0-9]+", "-", l["name"].lower()).strip("-")] = (m.group(1), repo["reviewed_commit"], repo.get("path"))
+            # several listings share a display name: only the entry name is unique
+            out[names.get(l.get("id")) or re.sub(r"[^a-z0-9]+", "-", l["name"].lower()).strip("-")] = (m.group(1), repo["reviewed_commit"], repo.get("path"))
     return out
+
+
+def reviewed_for(pid, entries, reviewed):
+    """The catalogue row of an installed plugin; None if it now names another repository than the one installed."""
+    r = reviewed.get(pid.split("@")[0])
+    key = (entries[0] if entries else {}).get("directoryRepositoryKey")
+    return r if r and (not key or key.lower() == f"github.com/{r[0]}#{r[2] or ''}".lower()) else None
+
+
+def installed():
+    """-> (installed plugins, known marketplaces)."""
+    try:
+        return (json.loads((HOME / "plugins/installed_plugins.json").read_text(encoding="utf8"))["plugins"],
+                json.loads((HOME / "plugins/known_marketplaces.json").read_text(encoding="utf8")))
+    except Exception:
+        return {}, {}
+
+
+# on by default for these (Claude Code docs, "Which marketplaces and plugins auto-update"); knowledge-work-plugins and first-party-plugins are off
+AUTO_MARKETS = {"claude-code-marketplace", "claude-code-plugins", "claude-plugins-official", "anthropic-marketplace", "anthropic-plugins", "agent-skills",
+                "anthropic-agent-skills", "life-sciences", "claude-for-legal", "claude-for-financial-services", "financial-services-plugins", "claude-tag-plugins"}
+
+
+# shortcut: user settings only, not a project's extraKnownMarketplaces, nor marketplaces added from claude.ai (nothing marks them)
+def auto_updated(name, market):
+    """True if Claude Code updates the plugins of this marketplace by itself, so before any audit."""
+    env = os.environ.get
+    if any(env(k) for k in ("DISABLE_UPDATES", "DISABLE_AUTOUPDATER", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC")) and not env("FORCE_AUTOUPDATE_PLUGINS"):
+        return False
+    try:
+        mine = (json.loads((HOME / "settings.json").read_text(encoding="utf8")).get("extraKnownMarketplaces") or {}).get(name) or {}
+    except Exception:
+        mine = {}
+    return next((x["autoUpdate"] for x in (mine, market) if isinstance(x.get("autoUpdate"), bool)), name in AUTO_MARKETS)
+
+
+def _sub_path(*parts):
+    """Joins folders written "./a", "." or "a/b" -> "a/b", "" for the root; None if unsafe."""
+    return clean_path("/".join(x for p in parts for x in p.replace("\\", "/").split("/") if x not in ("", ".")))
+
+
+def plugin_source(pid, market, entries=()):
+    """Where Claude Code fetches a marketplace plugin from -> (dict(repo, path, to, market), None) or (None, why).
+    A marketplace lists plugins from its own repository or from others: the installed commit belongs to the plugin's one."""
+    src = market.get("source") or {}
+    kind, ref, own = src.get("source"), src.get("ref"), None
+    if kind in ("github", "git"):
+        own = norm_repo(src.get("url") if kind == "git" else f"https://github.com/{src.get('repo')}")
+    rel = (_sub_path(src["path"]) if own and isinstance(src.get("path"), str) else None) or ".claude-plugin/marketplace.json"
+    root = re.sub(r"(^|/)(\.claude-plugin/)?[^/]+$", "", rel)
+    name = pid.split("@")[0]
+    try:
+        loc = Path(market["installLocation"])
+        cat = json.loads((loc if loc.is_file() else loc / rel).read_text(encoding="utf-8-sig"))
+        s = next(p["source"] for p in cat["plugins"] if p["name"] == name)
+    except Exception:
+        if any((e.get("entryDeclarations") or {}).get("sourceIsExternal") for e in entries):
+            return None, T("not_listed")
+        cat, s = {}, "./"
+    if isinstance(s, str):
+        if not own:
+            return None, None  # local folder, ssh/http...: untracked() says which
+        if ref and not ok_ref(ref):
+            return None, T("bad_value", k="ref")
+        base = "" if s.startswith(".") else str((cat.get("metadata") or {}).get("pluginRoot") or "")
+        path = _sub_path(root, base, s)
+        return (None, T("bad_value", k="source")) if path is None else (dict(repo=own, path=path or None, to=ref or "HEAD"), None)
+    s = s if isinstance(s, dict) else {}
+    t, url, path = s.get("source"), s.get("url"), None
+    if t == "github":
+        url = f"https://github.com/{s.get('repo')}"
+    elif t == "git-subdir":
+        url = f"https://github.com/{url}" if re.fullmatch(r"[\w.-]+/[\w.-]+", str(url)) else url
+        path = _sub_path(str(s.get("path") or ""))
+        if not path:
+            return None, T("bad_value", k="path")
+    elif t != "url":  # npm, archive, command: no commit to compare
+        return None, T("src_type", t=t if isinstance(t, str) and re.fullmatch(r"[\w.-]{1,30}", t) else "?")
+    repo, sref, sha = norm_repo(url) if isinstance(url, str) else None, s.get("ref"), s.get("sha")
+    if not repo:
+        return None, T("bad_url")
+    if sref and not ok_ref(sref):
+        return None, T("bad_value", k="ref")
+    if sha is None:
+        return dict(repo=repo, path=path, to=sref or "HEAD"), None
+    if not (isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha)):
+        return None, T("bad_value", k="sha")
+    # shortcut: the pin is refreshed online for a GitHub marketplace only; elsewhere the local copy of the catalogue decides
+    online = (own, ref or "HEAD", rel, name) if own and not own.startswith("https://") and ok_ref(ref or "HEAD") else None
+    return dict(repo=repo, path=path, to=sha, **({"market": online} if online else {})), None
+
+
+@functools.lru_cache(maxsize=None)
+def remote_catalogue(repo, ref, path):
+    d = api(f"/repos/{repo}/contents/{urllib.parse.quote(path)}?ref={urllib.parse.quote(ref, safe='')}")
+    return json.loads(base64.b64decode(d["content"]))
+
+
+def pinned_now(market, repo, pin):
+    """The commit the marketplace pins today: its local copy may be old. Same repository only, else the local pin."""
+    try:
+        s = next(p["source"] for p in remote_catalogue(*market[:3])["plugins"] if p["name"] == market[3])
+        url = f"https://github.com/{s['repo']}" if s["source"] == "github" else s["url"]
+        url = f"https://github.com/{url}" if re.fullmatch(r"[\w.-]+/[\w.-]+", url) else url
+        return s["sha"] if norm_repo(url) == repo and re.fullmatch(r"[0-9a-f]{40}", s["sha"]) else pin
+    except Exception:
+        return pin
 
 
 def user_conf():
@@ -748,10 +873,13 @@ def provenance(p):
         url = "https://" + u.group(1) if u else None
     repo = norm_repo(url.rstrip(".")) if url else None
     s = re.search(rf"commit[^:\n]*?:?\s+({SHA})\b", head, re.I)
+    # "<url> (folder)": any folder; a lone word may be a branch or a licence, so it must be the skill's own name
+    b = re.search(re.escape(u.group(1)) + r"\s*\(([^()\s]+)\)", head) if u else None
+    sub = clean_path(b.group(1)) if b and ("/" in b.group(1) or b.group(1) == p.parent.name) else None
     d = re.search(r"((?:skills|plugins)/[\w./-]+?)(?=[\s),]|$)", head)
     local = bool(re.search(r"^\s*local\s*:\s*(?:modifi|edited|patched)", text, re.I | re.M))
     why = T("no_url") if not url else T("bad_url") if not repo else T("no_commit") if not s else None
-    return repo, s.group(1) if s else None, d.group(1) if d else None, local, why
+    return repo, s.group(1) if s else None, sub or (d.group(1) if d else None), local, why
 
 
 def backup_skill(folder):
@@ -776,63 +904,49 @@ def backup_skill(folder):
 def targets():
     """Liste de (type, nom, depot, sha, dossier, extra)."""
     out = []
-    try:
-        inst = json.loads((HOME / "plugins/installed_plugins.json").read_text(encoding="utf8"))["plugins"]
-        mk = json.loads((HOME / "plugins/known_marketplaces.json").read_text(encoding="utf8"))
-    except Exception:
-        inst, mk = {}, {}
+    inst, mk = installed()
     reviewed = anthropic_reviewed()
     for pid, entries in inst.items():
         m = pid.split("@")[-1]
-        src = mk.get(m, {}).get("source", {})
         if m == "anthropic-plugin-directory":
-            r = reviewed.get(pid.split("@")[0])
+            r = reviewed_for(pid, entries, reviewed)
             e = entries[0] if entries else {}
             ins = e.get("gitCommitSha") or ""
             if r and ins:
                 same = r[1].startswith(ins[:7]) or ins.startswith(r[1][:7])
                 out.append(("plugin", pid, r[0], ins, r[2], {"marketplace": m, "scopes": [{"scope": x.get("scope", "user"), "projectPath": x.get("projectPath")} for x in entries], "to": r[1], "sync": same}))
             continue  # Anthropic catalogue: compare to the validated commit, not to HEAD
-        repo = src.get("repo") if src.get("source") == "github" else norm_repo(src.get("url")) if src.get("source") == "git" else None
-        if not repo:
-            continue  # local marketplace (folder), ssh/http, or unknown source: see untracked()
-        prefix = None
-        try:  # plugin in a sub-folder of the marketplace repository
-            cat = json.loads((Path(mk[m]["installLocation"]) / ".claude-plugin/marketplace.json").read_text(encoding="utf8"))
-            s = next(p["source"] for p in cat["plugins"] if p["name"] == pid.split("@")[0])
-            if isinstance(s, str) and s.startswith("./") and s.strip("./"):
-                prefix = s[2:]
-        except Exception:
-            pass
+        src, _ = plugin_source(pid, mk.get(m) or {}, entries)
+        if not src:
+            continue  # see untracked()
         by_sha = {}
         for e in entries:  # one row per commit; all its scopes (user / project / local) are listed for the update
             if e.get("gitCommitSha"):
                 by_sha.setdefault(e["gitCommitSha"], []).append({"scope": e.get("scope", "user"), "projectPath": e.get("projectPath")})
         for sha, scopes in by_sha.items():
-            out.append(("plugin", pid, repo, sha, prefix, {"marketplace": m, "scopes": scopes}))
+            out.append(("plugin", pid, src["repo"], sha, src["path"], {"marketplace": m, "scopes": scopes, **({"auto_update": True} if auto_updated(m, mk.get(m) or {}) else {}), **{k: src[k] for k in ("to", "market") if k in src}}))
     for n, repo, sha in uv_tools()[1]:
         out.append(("git-tool", n, repo, sha, None, {}))
     for d in git_dirs():
         out.append(("git-clone", _shown(d.resolve().name), "", "", None, {"folder": str(d), "check": "clone"}))
-    for (kind, _, _, _), c in mcp_scan()[0].items():
-        if kind == "uvx-git":
-            out.append(("uvx", c["repo"].rstrip("/").rsplit("/", 1)[-1], c["repo"], c["sha"], None, {"servers": c["servers"]}))
+    for c in mcp_scan()[0].values():
+        if c["kind"] == "uvx-git":
+            out.append(("uvx", c["repo"].rstrip("/").rsplit("/", 1)[-1], c["repo"], c["sha"], None, {k: c[k] for k in ("servers", "plugin") if k in c}))
     return out + skill_index()[0]
 
 
 def untracked():
     """What is NOT watched, with the reason (for --report)."""
     out = []
-    try:
-        inst = json.loads((HOME / "plugins/installed_plugins.json").read_text(encoding="utf8"))["plugins"]
-        mk = json.loads((HOME / "plugins/known_marketplaces.json").read_text(encoding="utf8"))
-    except Exception:
-        inst, mk = {}, {}  # no installed plugins: still list skills and tools
+    inst, mk = installed()  # no installed plugins: still list skills and tools
+    reviewed = anthropic_reviewed()
     for pid, entries in inst.items():
-        src = mk.get(pid.split("@")[-1], {}).get("source", {})
-        tracked = src.get("source") == "github" or (src.get("source") == "git" and norm_repo(src.get("url")))
-        if not tracked and not (pid.endswith("@anthropic-plugin-directory") and pid.split("@")[0] in anthropic_reviewed()):
-            out.append(T("u_catalog", pid=pid) if not src else T("u_gitsrc", pid=pid) if src.get("source") == "git" else T("u_local", pid=pid, src=src.get("source")))
+        m = pid.split("@")[-1]
+        market = mk.get(m) or {}
+        src = market.get("source") or {}
+        ok, why = (reviewed_for(pid, entries, reviewed), None) if m == "anthropic-plugin-directory" else plugin_source(pid, market, entries)
+        if not ok:
+            out.append(T("u_plugin", pid=pid, why=why) if why else T("u_catalog", pid=pid) if not src else T("u_gitsrc", pid=pid) if src.get("source") == "git" else T("u_local", pid=pid, src=src.get("source")))
         elif not any(e.get("gitCommitSha") for e in entries):
             out.append(T("u_nosha", pid=pid))
     out += skill_index()[1]
@@ -844,6 +958,12 @@ def untracked():
 
 def vkey(v):
     return tuple(int(x) for x in re.findall(r"\d+", v.split("-")[0].split("+")[0])[:4])
+
+
+def _ver(v):
+    """A version as shown to the user and to Claude: numbers and one short tag, so that it cannot carry a sentence."""
+    short = re.match(r"v?\d[\d.]*(?:(?:a|b|rc|post|dev)\d+)?(?:[-+][A-Za-z0-9]{1,14}(?:\.\d+)*)?", v)
+    return v if short and short.group(0) == v else (short.group(0) if short else "?") + "…"
 
 
 def _get_json(url):
@@ -859,21 +979,23 @@ def _pkg_row(kind, name, cur, fetch, url):
         return dict(type=kind, name=name, status="ERROR", detail=T("registry_http", code=e.code), url=url, commits=[], current=cur)
     except Exception as e:
         return dict(type=kind, name=name, status="ERROR", detail=str(e)[:80], url=url, commits=[], current=cur)
+    if not (isinstance(last, str) and re.fullmatch(r"v?\d[\w.+!-]{0,60}", last)):
+        return dict(type=kind, name=name, status="ERROR", detail=T("bad_version"), url=url, commits=[], current=cur)
     late, note = last != cur, ""
     try:
         PRE = r"(?<=\d)[-.]?(?:a|b|rc|alpha|beta|pre|dev|next|canary)"
         pre = lambda v: re.search(PRE, v, re.I) is not None
-        base = lambda v: vkey(re.split(PRE, v, maxsplit=1, flags=re.I)[0])  # 1.0.0rc1 and 1.0.0-beta.2 -> (1, 0, 0)
+        base = lambda v: (vkey(re.split(PRE, v, maxsplit=1, flags=re.I)[0]) + (0,) * 4)[:4]  # 1.0.0rc1 and 1.0 -> (1, 0, 0, 0)
         if late and base(cur) == base(last):
             late = pre(cur) and not pre(last)  # 1.0.0-beta.2 -> 1.0.0 is an update, 1.0.0 -> 1.0.0-next.1 is not
         elif late and base(cur) > base(last):
-            # Installed number higher than the registry's latest: a pre-release on purpose (up to date), or the package
-            # changed its numbering (2025.1.14 -> 2.4.3): then the registry's latest is still the version to move to.
-            late = not pre(cur)
-            note = T("renumbered") if late else ""
+            # Installed number higher than the registry's latest: ahead of it (never offer to go back), unless the package
+            # went from dates to numbers (2025.1.14 -> 2.4.3): then the registry's latest is the version to move to.
+            late = not pre(cur) and base(cur)[0] >= 1000 > base(last)[0]
+            note = T("renumbered") if late else T("ahead", last=_ver(last))
     except Exception:
         pass
-    return dict(type=kind, name=name, status="LATE" if late else "UPTODATE", detail=f"{cur} → {last}{note}" if late else "", url=url, commits=[], current=cur, head=last)
+    return dict(type=kind, name=name, status="LATE" if late else "UPTODATE", detail=f"{_ver(cur)} → {_ver(last)}{note}" if late else note, url=url, commits=[], current=cur, head=last)
 
 
 NPM_NAME = r"(?:@[A-Za-z0-9~-][\w.~-]*/)?[A-Za-z0-9~-][\w.~-]*"
@@ -1062,17 +1184,47 @@ def mcp_servers():
     return out
 
 
+def plugin_mcp():
+    """MCP servers shipped in installed plugins (.mcp.json, "mcpServers" of plugin.json) -> [(name, entry, plugin folder, plugin)]."""
+    out = []
+    for pid, entries in installed()[0].items():
+        for folder in sorted({e["installPath"] for e in entries if isinstance(e.get("installPath"), str)}):
+            root, groups, files = Path(folder).resolve(), [], [".mcp.json"]
+            try:
+                own = json.loads((root / ".claude-plugin/plugin.json").read_text(encoding="utf-8-sig")).get("mcpServers")
+            except Exception:
+                own = None
+            for x in own if isinstance(own, list) else [own]:
+                if isinstance(x, dict):
+                    groups.append(x)
+                elif isinstance(x, str) and x.endswith(".json"):  # .mcpb bundles are not read
+                    files.append(x)
+            for x in dict.fromkeys(os.path.normpath(x) for x in files):
+                try:
+                    p = (root / x).resolve()
+                    d = json.loads(p.read_text(encoding="utf-8-sig")) if p.is_relative_to(root) else {}
+                    groups.append(d.get("mcpServers", d))
+                except Exception:
+                    pass
+            for servers in groups:
+                for name, sv in servers.items() if isinstance(servers, dict) else []:
+                    if isinstance(sv, dict):
+                        sv = json.loads(json.dumps(sv).replace("${CLAUDE_PLUGIN_ROOT}", root.as_posix()))
+                    out.append((_shown(f"{pid.split('@')[0]}:{name}"), sv, root, _shown(pid)))
+    return out
+
+
 def mcp_scan():
     """-> ({(kind, name, version or commit, folder): row description with its server names}, [(server, why not)])."""
     found, skipped = {}, []
-    for name, sv, base in mcp_servers():
+    for name, sv, base, plugin in [(*x, None) for x in mcp_servers()] + plugin_mcp():
         c = classify(sv, base)
         if not c["kind"]:
             if (name, c["why"]) not in skipped:
                 skipped.append((name, c["why"]))
             continue
-        k = (c["kind"], c.get("name") or c["repo"], c.get("current") or c["sha"], c.get("folder"))
-        row = found.setdefault(k, dict(c, servers=[]))
+        k = (c["kind"], c.get("name") or c["repo"], c.get("current") or c["sha"], c.get("folder"), plugin)
+        row = found.setdefault(k, dict(c, servers=[], **({"plugin": plugin} if plugin else {})))
         if name not in row["servers"]:
             row["servers"].append(name)
     return found, skipped
@@ -1098,12 +1250,20 @@ def global_tools():
     return out
 
 
+def uv_receipts():
+    """The files `uv tool install` rewrites, found without running uv (the cache signature is computed at every startup)."""
+    data = os.environ.get("APPDATA") if os.name == "nt" else os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share"
+    root = os.environ.get("UV_TOOL_DIR") or (Path(data) / "uv/tools" if data else None)
+    return sorted(Path(root).glob("*/uv-receipt.toml")) if root else []
+
+
+@functools.lru_cache(maxsize=None)
 def uv_tools():
     """Outils `uv tool` -> (PyPI [(nom, version)], git GitHub [(nom, depot, sha)], non suivis [raison])."""
     import subprocess
     try:
-        out = subprocess.run(["uv", "tool", "list"], capture_output=True, text=True, timeout=15, encoding="utf-8").stdout
-        tdir = Path(subprocess.run(["uv", "tool", "dir"], capture_output=True, text=True, timeout=15, encoding="utf-8").stdout.strip())
+        out = subprocess.run(["uv", "tool", "list"], capture_output=True, text=True, timeout=_budget(15), encoding="utf-8").stdout
+        tdir = Path(subprocess.run(["uv", "tool", "dir"], capture_output=True, text=True, timeout=_budget(15), encoding="utf-8").stdout.strip())
     except Exception:
         return [], [], []
     reg, git, skip = [], [], []
@@ -1126,8 +1286,9 @@ def uv_tools():
 
 
 def scan_pkgs(extra=()):
+    """-> [(row without its result, job)] for the packages of a registry."""
     reg, _, _ = uv_tools()
-    items = [(c["kind"], c["name"], c["current"], {k: c[k] for k in ("folder", "servers") if k in c}) for c in mcp_scan()[0].values() if c["kind"] != "uvx-git"]
+    items = [(c["kind"], c["name"], c["current"], {k: c[k] for k in ("folder", "servers", "plugin") if k in c}) for c in mcp_scan()[0].values() if c["kind"] != "uvx-git"]
     items += [("uv-tool", n, v, {}) for n, v in reg] + [(k, n, v, {}) for k, n, v in extra]
     jobs = []
     for kind, n, v, more in items:
@@ -1136,8 +1297,7 @@ def scan_pkgs(extra=()):
         api_url = ("https://registry.npmjs.org/" + urllib.parse.quote(n, safe="@") + "/latest") if npm else "https://pypi.org/pypi/" + urllib.parse.quote(n, safe="") + "/json"
         last = (lambda u=api_url: _get_json(u)["version"]) if npm else (lambda u=api_url: _get_json(u)["info"]["version"])
         jobs.append((dict(type=kind, name=n, url=page, current=v, **more), lambda kind=kind, n=n, v=v, page=page, last=last: _pkg_row(kind, n, v, last, page)))
-    rows = run_all([j for _, j in jobs])
-    return [{**m, **r} if r is not None else {**m, "status": "ERROR", "detail": T("timeout"), "commits": []} for r, (m, _) in zip(rows, jobs)]
+    return jobs
 
 
 def check_target(t):
@@ -1150,14 +1310,18 @@ def check_target(t):
         return compare_source(x["folder"], x["source"], x.get("version"))
     if x.get("check") == "tree":
         return compare_tree(repo, sha, path, x["to"])
+    if x.get("market"):
+        to = pinned_now(x["market"], repo, x["to"])
+        return dict(compare(repo, sha, path, to), to=to)
     return compare(repo, sha, path, x.get("to", "HEAD"))
 
 
 def scan(extra=()):
-    ts = targets()
-    res = run_all([(lambda t=t: check_target(t)) for t in ts])
-    res = [r if r is not None else dict(status="ERROR", detail=T("timeout"), url="", commits=[]) for r in res]
-    rows = [{**dict(type=t[0], name=t[1], repo=t[2], sha=t[3], path=t[4]), **{k: v for k, v in t[5].items() if k != "source"}, **r} for t, r in zip(ts, res)] + scan_pkgs(extra)
+    token()  # once, before the threads
+    jobs = [({**dict(type=t[0], name=t[1], repo=t[2], sha=t[3], path=t[4], url=""), **{k: v for k, v in t[5].items() if k not in ("source", "market")}}, lambda t=t: check_target(t)) for t in targets()]
+    jobs += scan_pkgs(extra)
+    res = run_all([j for _, j in jobs], timeout=14 if DEADLINE else 60)  # one batch: two in a row could outlive the hook
+    rows = [{**m, **(r if r is not None else dict(status="ERROR", detail=T("timeout"), commits=[]))} for (m, _), r in zip(jobs, res)]
     ign = {str(x).lower() for x in user_conf().get("ignore", []) if isinstance(x, str)}
     return [r for r in rows if r["name"].lower() not in ign and r["name"].split("@")[0].lower() not in ign and not ign & {s.lower() for s in r.get("servers", [])}]
 
@@ -1184,6 +1348,7 @@ def sig():  # the cache is skipped when installed plugins/skills/MCP versions (o
     # Claude Code rewrites .claude.json all the time: compare the MCP versions read from it, not its date
     clones = [d for r in skill_roots() for d in r.glob("*") if (d / ".git").exists()] + git_dirs()
     fs += [d / ".git" / f for d in clones for f in ("HEAD", "logs/HEAD")]  # a pull or a checkout
+    fs += uv_receipts()  # a tool updated since: its notice must stop
     return [lang(), repr(mcp_scan())] + [str(p.stat().st_mtime_ns) for p in fs if p.exists()] + sorted(f"{d}:{d.stat().st_mtime_ns}" for d in [f for f, _ in lock_files()] + [d for r in skill_roots() for n in ("PROVENANCE.txt", "SKILL.md") for d in r.glob("*/" + n)])
 
 
@@ -1213,7 +1378,7 @@ def dismiss(names):
     want = {n.lower() for n in names}
     d, done = _dismissed(), []
     for r in rows:
-        if r["status"] == "LATE" and r.get("head") and (not want or {r["name"].lower(), r["name"].split("@")[0].lower()} & want):
+        if r["status"] == "LATE" and r.get("head") and not r.get("plugin") and (not want or {r["name"].lower(), r["name"].split("@")[0].lower()} & want):
             d[_key(r)] = r["head"]
             done.append(r["name"])
     (HOME / "dont-forget-update-dismissed.json").write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf8")
@@ -1239,16 +1404,17 @@ def main():
             return
         for r in rows:
             who = f" ({T('server')} {', '.join(r['servers'])})" if r.get("servers") else ""
-            print(f"{T({'LATE': 'late', 'UPTODATE': 'ok', 'ERROR': 'error', 'UNTRACKED': 'untracked'}[r['status']]):10} {r['type']} {r['name']}{who} — {r['detail']}".rstrip(" —") + (T("local") if r.get("local") and r["status"] == "LATE" else ""))
+            print(f"{T({'LATE': 'late', 'UPTODATE': 'ok', 'ERROR': 'error', 'UNTRACKED': 'untracked'}[r['status']]):10} {r['type']} {r['name']}{who} — {r['detail']}".rstrip(" —") + (T("local") if r.get("local") and r["status"] == "LATE" else "")
+                  + (T("auto") if r.get("auto_update") else "") + (T("via", p=r["plugin"]) if r.get("plugin") else ""))
             for m in r["commits"]:
                 print(f"           · {m}")
         for u in untracked():
             print(f"{T('untracked')} {u}")
         try:
             rl = api("/rate_limit")["resources"]["core"]
-            print("\n" + T("rl", src=T(TOKEN_SRC), rem=rl["remaining"], lim=rl["limit"]))
+            print("\n" + T("rl", src=T(token()[1]), rem=rl["remaining"], lim=rl["limit"]))
         except Exception:
-            print("\n" + T("rl_nolimit", src=T(TOKEN_SRC)))
+            print("\n" + T("rl_nolimit", src=T(token()[1])))
         print("\n" + T("folders"))
         print(T("f_cfg", home=HOME, mcp=claude_json()))
         for r in project_roots():
@@ -1263,6 +1429,7 @@ def main():
     DEADLINE = time.time() + 12  # the hook is killed at 20 s; slow tasks have finished or are killed well before
     try:
         rows, fresh = cached()
+        rows = [r for r in rows if not r.get("plugin")]  # only the plugin's author can update these: --report only
     except Exception:
         return  # a startup hook must never get in the way of the session
     no = _dismissed()

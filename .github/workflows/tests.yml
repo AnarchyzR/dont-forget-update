@@ -1,0 +1,38 @@
+# Every test, on the three systems, with the oldest and a recent Python. Read-only: no secret, nothing published.
+name: tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    strategy: # ubuntu-24.04: the newest Ubuntu image that still has Python 3.9
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+        python: ["3.9", "3.13"]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install --quiet uv
+      - name: Run every test
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          failed=0
+          for t in tests/test_*.py; do echo "== $t"; python "$t" || failed=1; done
+          exit $failed

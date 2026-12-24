@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.5.0] - 2026-12-24
+
+0.4.1 could compare a plugin with the wrong repository, and sometimes offered an older version as an update. Both are fixed.
+
+### Fixed
+
+- Some marketplaces list plugins that live in another repository. Those plugins are now compared with their own repository, on the branch or commit the marketplace asks for.
+- If you run a version newer than the registry's latest, you are no longer told to go back. `1.2` and `1.2.0` count as the same version.
+- With a dead network, the startup check could run for 28 s. Claude Code stops it at 20 s, so you saw nothing. It now gives up after about 12 s and tells you what it could not check.
+- 41 names in Anthropic's catalogue are shared by several plugins. The right one is now used.
+- After you update a `uv` tool, its notice goes away at once. It could stay for 12 hours.
+- `PROVENANCE.txt` accepts any folder of the repository, not only `skills/` and `plugins/`.
+- One of the "check it yourself" commands in the README no longer gave the result it promised.
+
+### Added
+
+- `--report` lists the MCP servers that come inside your plugins. They are not announced at startup, because only the plugin's author can update them.
+- `--report` marks the plugins that Claude Code updates by itself, without an audit.
+- 26 skills from the same collection now take one GitHub request instead of 26. Without a GitHub login you only get 60 an hour.
+- `plugin.json` declares the sites the plugin contacts.
+- The tests run on Linux, Windows and macOS at every push.
+
+### Security
+
+- `/dont-forget-update:audit` used to pre-approve every shell command while reading code you do not trust yet. It now pre-approves only this plugin's own script, so you may see more permission prompts during an audit.
+- Version numbers sent by npm and PyPI are checked and shortened before Claude sees them.
+
+Not followed yet: plugins that a marketplace distributes through `npm`, `archive` or `command`. They are listed under `NOT TRACKED`.
+
 ## [0.4.1] - 2026-12-12
 
 - A package that changed its numbering is no longer "up to date" forever: `2025.1.14` installed, `2.4.3` the registry's latest (seen with `@modelcontextprotocol/server-filesystem`) is reported late, with the reason. A pre-release you chose on purpose stays up to date, and `1.0.0-beta.2` → `1.0.0` is an update.

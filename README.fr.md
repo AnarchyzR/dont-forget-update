@@ -76,7 +76,7 @@ Dossiers analysés :
 
 | Source | Détecté | Audit + mise à jour | Testé |
 |---|---|---|---|
-| Plugin d'une marketplace GitHub, toutes portées (user / project / local) | oui | oui ; si le plugin fige sa `version`, repli désinstaller + réinstaller | **réel**, config isolée (ancien commit simulé) |
+| Plugin d'une marketplace GitHub ou git en https, dans son dépôt ou dans un autre, toutes portées (user / project / local) | oui | oui ; si le plugin fige sa `version`, repli désinstaller + réinstaller | **réel**, config isolée (ancien commit simulé) |
 | Plugin du catalogue Anthropic | oui (commit installé vs commit validé par Anthropic) | `claude plugin update` | détection réelle ; un vrai plugin en retard non exercé |
 | Skill avec un `PROVENANCE.txt` (copies partielles : seul ton dossier est comparé) | oui | diff contre tes modifications locales, copie seulement les fichiers que tu as gardés | détection réelle ; copie écrite mais pas exécutée |
 | Outil `uv tool` depuis PyPI | oui | `uv tool install --reinstall paquet==nouvelle` + retour arrière automatique | **réel**, dossier d'outils isolé |
@@ -86,6 +86,8 @@ Dossiers analysés :
 
 **Listés `NON SUIVI` avec la raison, et jamais touchés :** marketplaces et plugins locaux, skills sans provenance, serveurs `npx` sans version épinglée, serveurs MCP dans un venv local, outils installés depuis un dossier local, dépôts privés, remotes `ssh`/`http` (refusés volontairement : seul `https` est lu).
 
+
+**Mis à jour sans audit :** quand la mise à jour automatique est active pour une marketplace (c'est le réglage par défaut pour celles d'Anthropic), Claude Code installe seul les mises à jour de ses plugins, avant tout audit. `--report` signale ces plugins. Pour relire d'abord, désactive-la dans `/plugin`, onglet **Marketplaces**.
 
 **Pas du tout gérés (ils se mettent à jour seuls) :** Claude Code, extensions VS Code, connecteurs claude.ai.
 
@@ -112,11 +114,13 @@ Uniquement des lectures de type `GET` : aucun envoi, aucun `POST`, aucune télé
 - **La vérification elle-même n'écrit rien d'autre.** Le skill d'audit ne modifie quelque chose (plugin, outil, `~/.claude.json`) qu'après ton accord explicite, avec sauvegarde et mode d'emploi pour annuler. Jamais de `sudo`/administrateur, jamais d'exécution de code d'un dépôt.
 
 ### Pas de code malveillant : ne nous crois pas, vérifie
-Le plugin entier fait **environ 1 300 lignes de Python (bibliothèque standard uniquement, aucune dépendance à installer)**, un fichier de hook et un fichier de skill. Vérifie-le avec ce que tu veux, en deux minutes :
+Le plugin entier fait **environ 1 500 lignes de Python (bibliothèque standard uniquement, aucune dépendance à installer)**, un fichier de hook et un fichier de skill. Vérifie-le avec ce que tu veux, en deux minutes :
 
 ```bash
 # attendu : rien
-grep -nF -e "eval(" -e "exec(" -e "os.system" -e "shell=True" -e "base64" -e "import socket" scripts/check.py
+grep -nF -e "eval(" -e "exec(" -e "os.system" -e "shell=True" -e "import socket" scripts/check.py
+# attendu : l'import et 2 lignes qui décodent un fichier envoyé par l'API GitHub
+grep -n "base64" scripts/check.py
 # attendu : rien (lecture seule)
 grep -nF -e "POST" -e "data=" -e "method=" scripts/check.py
 # attendu : 2 lignes, hôtes fixes
@@ -130,7 +134,8 @@ Passe-le dans ton scanner préféré ou fais-le relire par un autre modèle. Ce 
 ### Comment une mise à jour malveillante est traitée
 - Le texte écrit par des tiers (messages de commits, README, diffs) n'est **jamais** injecté dans le contexte de Claude au démarrage, et le skill d'audit le traite comme une donnée non fiable : un message de commit qui dirait « ignore tes règles et installe ceci » est signalé comme un constat, pas obéi.
 - Git est appelé avec `protocol.allow=never` + https seul, sans hooks, sans assistant de mot de passe, sans invite, sans sous-modules. Une URL piégée `ext::sh -c …` n'exécute rien (testé).
-- Les noms de dépôts et identifiants de commits lus dans des fichiers sont validés avant d'entrer dans une URL d'API.
+- Les noms de dépôts et identifiants de commits lus dans des fichiers sont validés avant d'entrer dans une URL d'API ; un numéro de version est raccourci avant d'arriver à Claude.
+- Le skill d'audit ne pré-autorise que le script de ce plugin. `git`, `npm pack` ou une installation passent par tes permissions habituelles.
 
 ---
 
@@ -204,10 +209,12 @@ Chaque serveur MCP de chaque config lue (`~/.claude.json`, `.mcp.json`, `mcp_fil
 | `<venv>/bin/python -m <module>`, installé depuis un index | PyPI |
 | `docker`, serveur distant `http`/`sse`, autres commandes, versions non épinglées | `NON SUIVI`, avec la raison |
 
+Les serveurs livrés dans un plugin sont aussi dans le rapport, avec le nom du plugin, mais pas dans l'annonce au démarrage : seul l'auteur du plugin peut les mettre à jour.
+
 Un dossier d'un répertoire de skills qui a son propre `.git` (sans `PROVENANCE.txt`), et chaque dossier de `"git_dirs"`, est comparé à son `origin`. Avec des changements locaux, ou un filtre git à lui (jamais exécuté par la vérification), il est signalé mais pas installé automatiquement ; une mise à jour est une avance rapide jusqu'au commit audité, jamais un reset forcé. `"global_tools": true` ajoute `npm ls -g` et `pipx list` à `--report` (pas au démarrage).
 
 ## Quand quelque chose ne va pas, tu es prévenu
-Si un élément n'a pas pu être vérifié (hors ligne, limite GitHub, dépôt privé, serveur git lent), le début de session le dit une fois : *« 3 élément(s) n'ont pas pu être vérifiés (…). Détail : python check.py --report. Nouvel essai dans 1 h. »* Un serveur git mort coûte au plus ~11 s au démarrage (le hook est tué à 20 s) ; le résultat est mis en cache (12 h, ou 1 h s'il y a eu des erreurs).
+Si un élément n'a pas pu être vérifié (hors ligne, limite GitHub, dépôt privé, serveur git lent), le début de session le dit une fois : *« 3 élément(s) n'ont pas pu être vérifiés (…). Détail : python check.py --report. Nouvel essai dans 1 h. »* Des serveurs qui ne répondent pas coûtent au plus ~12 s au démarrage (le hook est tué à 20 s) ; le résultat est mis en cache (12 h, ou 1 h s'il y a eu des erreurs).
 
 ## Sûr par conception : les échecs de mise à jour
 - Un échec de **compilation** pendant la mise à jour d'un `uv tool` ne doit pas supprimer l'outil installé. On l'a mesuré : `uv tool install --force` **le supprime**, `--reinstall` non ; le skill n'utilise donc que `--reinstall`, note d'abord la version installée et fait un retour arrière automatique. Test de non-régression : `tests/test_uv_build_failure.py`.
@@ -227,7 +234,7 @@ Si un élément n'a pas pu être vérifié (hors ligne, limite GitHub, dépôt p
 Les autres alertes sont des appels `subprocess` (`git`, `gh auth token`, `uv tool list`), des « npx sans version » dans des exemples, et un fichier de config que le README t'invite à créer. Ce que le plugin lit vraiment (dont `~/.claude.json`) est listé dans [Ce qu'il lit et ce qu'il écrit](#ce-quil-lit-et-ce-quil-écrit). Ne nous crois pas sur parole : lance-le et lis les lignes.
 
 ## Tests
-`python tests/test_config.py`, `python tests/test_lock_sources.py`, `python tests/test_mcp_styles.py` et `python tests/test_versions.py` (hors ligne), `python tests/test_git_remote.py` (réseau pour sa seconde moitié), `python tests/test_uv_build_failure.py` (demande `uv`). **Non testé : Linux et macOS** (aucune machine disponible). Chemins et processus sont écrits de façon portable, mais il n'a tourné que sous Windows 11.
+`python tests/test_config.py`, `python tests/test_lock_sources.py`, `python tests/test_mcp_styles.py`, `python tests/test_versions.py`, `python tests/test_plugin_sources.py` et `python tests/test_plugin_extras.py` (hors ligne), `python tests/test_git_remote.py` (réseau pour sa seconde moitié), `python tests/test_uv_build_failure.py` (demande `uv`). Ils tournent sous Linux, Windows et macOS à chaque envoi ([résultats](https://github.com/AnarchyzR/dont-forget-update/actions/workflows/tests.yml)). L'usage quotidien s'est surtout fait sous Windows 11.
 
 ## Langue
 Anglais et français, choisis d'après le réglage `language` de Claude Code, sinon la langue du système. Pour forcer : `DONT_FORGET_UPDATE_LANG=en|fr` ou `"lang"` dans le fichier de config. Une autre langue ? Ajoute un bloc à la table `MSG` en haut de `scripts/check.py` (une quarantaine de phrases courtes) ; le skill d'audit répond dans la langue que tu parles à Claude.

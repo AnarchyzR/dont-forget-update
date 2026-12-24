@@ -1,10 +1,11 @@
 {
   "name": "dont-forget-update",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "At startup, tells you when a GitHub-installed plugin or skill has updates (with the changelog), then audits the diff for malicious code before you accept the update.",
   "author": { "name": "AnarchyzR", "url": "https://github.com/AnarchyzR" },
   "homepage": "https://github.com/AnarchyzR/dont-forget-update",
   "repository": "https://github.com/AnarchyzR/dont-forget-update",
   "license": "MIT",
+  "network": { "hosts": ["api.github.com", "github.com", "registry.npmjs.org", "pypi.org", "files.pythonhosted.org", "gitlab.com", "codeberg.org"] },
   "keywords": ["updates", "security", "audit", "plugins", "skills"]
 }
