@@ -12,7 +12,9 @@ Sources: plugins/installed_plugins.json + known_marketplaces.json (GitHub or htt
           <project>/skills-lock.json), `metadata.source` in SKILL.md, `uv tool list`, MCP servers started with `npx pkg@version`.
           One row per skill folder: PROVENANCE.txt wins over a lock, a lock over a git clone, a clone over metadata.source.
           MCP servers (of the configs, and shipped in plugins: in --report only): npx/bunx/pnpm dlx/yarn dlx/npm exec, node + local node_modules, uvx, python -m in a venv; every
-          other one is listed as NOT TRACKED with the reason. No command found in a config is ever run.
+          other one is listed as NOT TRACKED with the reason. No command found in a config is ever run, with one exception:
+          Programs installed by hand (a lone .exe): those that YOUR settings.json runs in a hook or the status line, and "programs"
+          below. The repository is read inside the file; only then is `<program> --version` run, compared with its latest release.
 Optional token: GITHUB_TOKEN, GH_TOKEN or `gh auth token` (60 requests/h without).
 
 WHERE IT LOOKS (default): ~/.agents/skills, $CLAUDE_CONFIG_DIR or ~/.claude (plugins, skills, hooks), ~/.claude.json (MCP servers),
@@ -24,6 +26,7 @@ WHERE IT LOOKS (default): ~/.agents/skills, $CLAUDE_CONFIG_DIR or ~/.claude (plu
    "mcp_files": ["D:/conf/my-mcp.json"],           # JSON files with a "mcpServers" key
    "ignore": ["skill-or-plugin-name"],             # items never reported
    "git_dirs": ["D:/tools/some-clone"],            # other git clones to follow
+   "programs": {"some-tool": "", "D:/bin/x.exe": "owner/repo"},  # programs installed by hand ("" = read the repository in the file)
    "claude_desktop": true,                         # also read the MCP servers of Claude Desktop
    "global_tools": true,                           # `npm ls -g` and `pipx list`, in --report only
    "backup_dir": "D:/skill-backups",               # where --backup copies (default: ~/.claude/dont-forget-update-backups)
@@ -33,6 +36,8 @@ import base64, functools, hashlib, json, os, re, sys, threading, time, urllib.er
 from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 
+if os.name == "nt":  # Windows looks in the current folder first: a git.exe, uv.exe or gh.exe left in a project must never be run
+    os.environ["NoDefaultCurrentDirectoryInExePath"] = "1"
 HOME = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
 CACHE = HOME / "dont-forget-update-cache.json"
 TTL = 12 * 3600
@@ -98,6 +103,8 @@ MSG = {
   "m_gitpin": "git source not pinned to a commit", "m_empty": "no command and no URL", "server": "server",
   "git_noorigin": "git clone without a readable origin", "git_url": "git clone: origin refused, only https or GitHub",
   "u_uvbad": "uv tool {name}: unreadable uv receipt",
+  "u_prog": "program {name}: {why}", "p_absent": "not found in PATH", "p_norepo": "no repository of that name inside the file (give it in \"programs\")",
+  "p_noversion": "does not answer --version", "p_norelease": "{repo} publishes no release",
   "u_uvlocal": "uv tool {name}: local source, ssh/http, or no pinned commit",
   "rl": "GitHub: requests made by THIS PC {src}; {rem}/{lim} left this hour.",
   "rl_nolimit": "GitHub: requests made by THIS PC {src}.",
@@ -154,6 +161,8 @@ MSG = {
   "m_gitpin": "source git non épinglée sur un commit", "m_empty": "ni commande ni URL", "server": "serveur",
   "git_noorigin": "clone git sans origine lisible", "git_url": "clone git : origine refusée, seul https ou GitHub",
   "u_uvbad": "outil uv {name} : reçu uv illisible",
+  "u_prog": "programme {name} : {why}", "p_absent": "introuvable dans le PATH", "p_norepo": "aucun dépôt à ce nom dans le fichier (à indiquer dans \"programs\")",
+  "p_noversion": "ne répond pas à --version", "p_norelease": "{repo} ne publie aucune version",
   "u_uvlocal": "outil uv {name} : source locale, ssh/http, ou sans commit fixé",
   "rl": "GitHub : requêtes faites par CE PC {src} ; il en reste {rem}/{lim} cette heure.",
   "rl_nolimit": "GitHub : requêtes faites par CE PC {src}.",
@@ -1230,16 +1239,123 @@ def mcp_scan():
     return found, skipped
 
 
+# --- programs installed by hand: no package manager knows them -----------------------------------------------------
+# Interpreters and tools that others keep up to date: a hook that uses them says nothing about a program to follow
+COMMON = {"bash", "sh", "zsh", "cmd", "powershell", "pwsh", "python", "python3", "pythonw", "py", "node", "bun", "deno", "npx", "npm", "bunx", "pnpm", "yarn",
+          "uv", "uvx", "pipx", "git", "gh", "claude", "docker", "ruby", "perl", "php", "java", "dotnet", "cargo", "go", "jq", "curl", "echo", "cat", "if", "test", "true"}
+
+
+def _which(name):
+    """Absolute path of a program, from the absolute folders of PATH only (never the current folder)."""
+    exts = (".exe", ".cmd", ".bat") if os.name == "nt" else ("",)
+    p = Path(name).expanduser()
+    if re.search(r"[/\\]", name):
+        return p if p.is_absolute() and p.is_file() else None
+    names = [name] if p.suffix.lower() in exts and p.suffix else [name + e for e in exts]
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        if os.path.isabs(d):
+            for n in names:
+                if (Path(d) / n).is_file() and os.access(Path(d) / n, os.X_OK):
+                    return Path(d) / n
+    return None
+
+
+def programs():
+    """-> [(name, file or None, "owner/repo" or "" to read it in the file, asked for by the user?)], nothing opened nor run.
+    Hooks and status line of the user's OWN settings.json: Claude Code runs them anyway. Never those of a project."""
+    out, managed = {}, {str(p).lower() for p in uv_bins()}
+    try:
+        d = json.loads((HOME / "settings.json").read_text(encoding="utf-8-sig"))
+        cmds = [h.get("command") for groups in (d.get("hooks") or {}).values() for g in groups for h in g.get("hooks") or []] + [(d.get("statusLine") or {}).get("command")]
+    except Exception:
+        cmds = []
+    for c in cmds:
+        m = re.match(r"""\s*(?:"([^"]+)"|'([^']+)'|(\S+))""", c) if isinstance(c, str) else None
+        first = next((x for x in m.groups() if x), "") if m else ""
+        if first and _stem(first) not in COMMON:
+            exe = _which(first)
+            if exe and str(exe).lower() not in managed and _native(exe):
+                out.setdefault(str(exe).lower(), (_stem(first), exe, "", False))
+    mine = user_conf().get("programs")
+    for name, repo in mine.items() if isinstance(mine, dict) else []:
+        exe = _which(name)
+        out[str(exe or name).lower()] = (_stem(name), exe, repo if isinstance(repo, str) else "", True)
+    return list(out.values())
+
+
+def _native(exe):  # a script has no version of its own, and could do anything with an argument it does not expect
+    try:
+        with open(exe, "rb") as f:
+            head = f.read(4)
+        return head[:2] == b"MZ" or head in (b"\x7fELF", b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe")
+    except OSError:
+        return False
+
+
+def embedded_repo(exe):
+    """The GitHub repository named like the program, written inside its file; None if absent or if two of them tie."""
+    if exe.stat().st_size > 300_000_000:
+        return None
+    seen = {}
+    for m in re.findall(rb"github\.com/([A-Za-z0-9][\w-]{0,38}/[\w.-]{1,100})", exe.read_bytes()):
+        owner, name = m.decode().split("/")
+        name = re.sub(r"\.git$", "", name.rstrip("."))
+        if name.lower() == _stem(exe.name):
+            seen[f"{owner}/{name}"] = seen.get(f"{owner}/{name}", 0) + 1
+    best = sorted(seen.items(), key=lambda x: -x[1])[:2]
+    return best[0][0] if best and (len(best) == 1 or best[0][1] > best[1][1]) else None
+
+
+def program_info(name, exe, repo):
+    """-> (dict(repo, version), None) or (None, why). Runs `<program> --version` once its repository is known."""
+    import subprocess
+    if not exe:
+        return None, T("p_absent")
+    if not _native(exe):
+        return None, T("m_by", how="script")
+    repo = norm_repo(f"https://github.com/{repo}") if repo else embedded_repo(exe)
+    if not repo:
+        return None, T("p_norepo")
+    try:
+        r = subprocess.run([str(exe), "--version"], capture_output=True, stdin=subprocess.DEVNULL, timeout=_budget(5), cwd=exe.parent)
+        m = re.search(r"\d+\.\d+[\w.+-]{0,40}", (r.stdout or r.stderr).decode("utf-8", errors="replace")[:500])
+    except Exception:
+        m = None
+    return (dict(repo=repo, version=m.group(0).rstrip(".")), None) if m else (None, T("p_noversion"))
+
+
+def latest_release(repo):
+    tag = api(f"/repos/{repo}/releases/latest")["tag_name"]  # never a draft nor a pre-release
+    m = re.search(r"\d+\.\d+[\w.+-]*", tag)
+    return m.group(0) if m else tag
+
+
+def check_program(name, exe, repo):
+    info, why = program_info(name, exe, repo)
+    if why:
+        return dict(status="UNTRACKED", detail=why, url="", commits=[])
+    url = f"https://github.com/{info['repo']}/releases"
+    try:
+        last = latest_release(info["repo"])
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return dict(status="UNTRACKED", detail=T("p_norelease", repo=info["repo"]), url=url, commits=[])
+        return _api_error(e, url)
+    except Exception as e:
+        return _api_error(e, url)
+    return dict(_pkg_row("program", name, info["version"], lambda: last, url), repo=info["repo"])
+
+
 def global_tools():
     """`npm ls -g` and `pipx list` -> [(kind, name, version)]. Option "global_tools", --report only: too slow for startup."""
-    import shutil, subprocess
+    import subprocess
     out = []
     for kind, argv in (("npm-global", ["npm", "ls", "-g", "--json", "--depth=0"]), ("pipx", ["pipx", "list", "--json"])):
-        exe = shutil.which(argv[0])
+        exe = _which(argv[0])
         if not exe:
             continue
         try:
-            d = json.loads(subprocess.run([exe] + argv[1:], capture_output=True, text=True, timeout=60, encoding="utf-8", cwd=Path.home()).stdout)
+            d = json.loads(subprocess.run([str(exe)] + argv[1:], capture_output=True, text=True, timeout=60, encoding="utf-8", cwd=Path.home()).stdout)
             if kind == "npm-global":
                 items = [(n, v.get("version")) for n, v in (d.get("dependencies") or {}).items()]
             else:
@@ -1247,6 +1363,17 @@ def global_tools():
         except Exception:
             continue
         out += [(kind, n, str(v)) for n, v in items if isinstance(n, str) and re.fullmatch(NPM_NAME, n) and re.fullmatch(NPM_VERSION, str(v))]
+    return out
+
+
+def uv_bins():
+    """Programs that `uv tool` installed (written in its receipts): already followed as uv tools."""
+    out = []
+    for r in uv_receipts():
+        try:
+            out += [Path(x) for x in re.findall(r'install-path\s*=\s*"([^"]+)"', r.read_text(encoding="utf8"))]
+        except OSError:
+            pass
     return out
 
 
@@ -1320,6 +1447,7 @@ def scan(extra=()):
     token()  # once, before the threads
     jobs = [({**dict(type=t[0], name=t[1], repo=t[2], sha=t[3], path=t[4], url=""), **{k: v for k, v in t[5].items() if k not in ("source", "market")}}, lambda t=t: check_target(t)) for t in targets()]
     jobs += scan_pkgs(extra)
+    jobs += [(dict(type="program", name=_shown(n), url="", exe=str(exe or ""), folder=str(exe or n)), lambda n=n, exe=exe, repo=repo: check_program(n, exe, repo)) for n, exe, repo, _ in programs()]
     res = run_all([j for _, j in jobs], timeout=14 if DEADLINE else 60)  # one batch: two in a row could outlive the hook
     rows = [{**m, **(r if r is not None else dict(status="ERROR", detail=T("timeout"), commits=[]))} for (m, _), r in zip(jobs, res)]
     ign = {str(x).lower() for x in user_conf().get("ignore", []) if isinstance(x, str)}
@@ -1348,7 +1476,7 @@ def sig():  # the cache is skipped when installed plugins/skills/MCP versions (o
     # Claude Code rewrites .claude.json all the time: compare the MCP versions read from it, not its date
     clones = [d for r in skill_roots() for d in r.glob("*") if (d / ".git").exists()] + git_dirs()
     fs += [d / ".git" / f for d in clones for f in ("HEAD", "logs/HEAD")]  # a pull or a checkout
-    fs += uv_receipts()  # a tool updated since: its notice must stop
+    fs += uv_receipts() + [exe for _, exe, _, _ in programs() if exe]  # a tool updated since: its notice must stop
     return [lang(), repr(mcp_scan())] + [str(p.stat().st_mtime_ns) for p in fs if p.exists()] + sorted(f"{d}:{d.stat().st_mtime_ns}" for d in [f for f, _ in lock_files()] + [d for r in skill_roots() for n in ("PROVENANCE.txt", "SKILL.md") for d in r.glob("*/" + n)])
 
 
@@ -1446,7 +1574,7 @@ def main():
         os._exit(0)
     # deliberately WITHOUT commit messages: third-party text could hide instructions
     lines = "\n".join(f"- {r['type']} {r['name']}: {r['detail']}" + (" [MODIFIED LOCALLY]" if r.get("local") else "") for r in late)
-    def nb(r): return r["detail"] if r["type"] in ("npm-mcp", "uv-tool") else r["detail"].split(",")[0].replace("commit(s)", T("since")) if "commit(s)" in r["detail"] else r["detail"]
+    def nb(r): return r["detail"] if r["type"] in ("npm-mcp", "uv-tool", "program") else r["detail"].split(",")[0].replace("commit(s)", T("since")) if "commit(s)" in r["detail"] else r["detail"]
     def nm(r): return r["name"].rsplit("@", 1)[0] if r["type"] == "plugin" else r["name"]
     auto = [r for r in late if not r.get("local")]
     mine = [f"{nm(r)} ({r['type']}, {nb(r)})" for r in late if r.get("local")]

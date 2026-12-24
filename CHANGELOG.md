@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.6.0] - 2026-12-24
+
+Programs you installed by hand are now followed. [rtk](https://github.com/rtk-ai/rtk) is a good example: a single `.exe` copied into a folder, that no package manager knows about.
+
+- If a hook or the status line of your own `settings.json` runs such a program, it is found by itself. Its repository is read inside the file, and its version is compared with the latest GitHub release. Pre-releases are ignored.
+- For any other program, add it to `"programs"` in the config file.
+- To know the installed version, the check runs `<program> --version`. It does so only for the programs above, never for one named by a project.
+- Security (Windows): a `git.exe`, `uv.exe` or `gh.exe` left in a project folder could be run in place of the real one if Claude Code did not already prevent it. The plugin now refuses it by itself.
+
+### Français
+
+Les programmes installés à la main sont maintenant suivis. [rtk](https://github.com/rtk-ai/rtk) en est un bon exemple : un simple `.exe` copié dans un dossier, qu'aucun gestionnaire de paquets ne connaît.
+
+- Si un hook ou la barre d'état de ton propre `settings.json` lance un tel programme, il est trouvé tout seul. Son dépôt est lu dans le fichier, et sa version est comparée à la dernière publiée sur GitHub. Les versions d'essai sont ignorées.
+- Pour un autre programme, ajoute-le à `"programs"` dans le fichier de config.
+- Pour connaître la version installée, la vérification lance `<programme> --version`. Seulement pour les programmes ci-dessus, jamais pour un programme nommé par un projet.
+- Sécurité (Windows) : un `git.exe`, `uv.exe` ou `gh.exe` posé dans un dossier de projet pouvait être lancé à la place du vrai si Claude Code ne l'empêchait pas déjà. Le plugin le refuse maintenant lui-même.
+
 ## [0.5.0] - 2026-12-24
 
 0.4.1 could compare a plugin with the wrong repository, and sometimes offered an older version as an update. Both are fixed.

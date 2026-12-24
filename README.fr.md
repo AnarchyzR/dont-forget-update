@@ -82,6 +82,7 @@ Dossiers analysés :
 | Outil `uv tool` depuis PyPI | oui | `uv tool install --reinstall paquet==nouvelle` + retour arrière automatique | **réel**, dossier d'outils isolé |
 | Outil `uv tool` depuis un commit git | oui | `uv tool install --reinstall git+…@head` | détection réelle ; échec de compilation prouvé sans danger (voir plus bas) |
 | Serveur MCP lancé par `npx paquet@version` | oui | audit par diff `npm pack` ; modifie la version épinglée | audit réel ; modification du JSON non exécutée |
+| Programme installé à la main (un simple `.exe`, comme rtk) lancé par tes propres hooks ou ta barre d'état, ou listé dans `"programs"` | oui : dépôt lu dans le fichier, version comparée à la dernière publiée sur GitHub | audit du code entre les deux versions, téléchargement contrôlé, sauvegarde | détection réelle ; installation écrite mais pas exécutée |
 | Tout **hébergeur git en https** : GitLab, Codeberg, SourceHut, serveur git perso | oui (`git ls-remote`, puis clone partiel seulement si en retard) | même audit ; identité vérifiée par l'URL (+ API GitLab quand elle existe) | **réel** sur gitlab.com, codeberg.org, git.sr.ht, git.savannah.gnu.org |
 
 **Listés `NON SUIVI` avec la raison, et jamais touchés :** marketplaces et plugins locaux, skills sans provenance, serveurs `npx` sans version épinglée, serveurs MCP dans un venv local, outils installés depuis un dossier local, dépôts privés, remotes `ssh`/`http` (refusés volontairement : seul `https` est lu).
@@ -109,12 +110,12 @@ GitHub autorise **5000 requêtes/heure** une fois connecté et **60/heure** en a
 Uniquement des lectures de type `GET` : aucun envoi, aucun `POST`, aucune télémétrie, aucune statistique, aucun compte. À savoir : comme toute recherche, ces registres voient les noms de paquets que tu interroges.
 
 ### Ce qu'il lit et ce qu'il écrit
-- **Lit :** `~/.claude/plugins/*.json`, les dossiers de skills (`PROVENANCE.txt`, `SKILL.md`, et les fichiers d'un skill qui déclare `metadata.source`), les fichiers lock de `npx skills`, `~/.claude.json` et `.mcp.json` (seulement les clés `mcpServers` et `projects`, en mémoire, jamais affichées ni envoyées), `uv tool list`.
+- **Lit :** `~/.claude/plugins/*.json`, les dossiers de skills (`PROVENANCE.txt`, `SKILL.md`, et les fichiers d'un skill qui déclare `metadata.source`), les fichiers lock de `npx skills`, `~/.claude.json` et `.mcp.json` (seulement les clés `mcpServers` et `projects`, en mémoire, jamais affichées ni envoyées), les `hooks` et `statusLine` de ton `settings.json`, les programmes qu'ils lancent, `uv tool list`.
 - **Écrit :** un fichier de cache, `~/.claude/dont-forget-update-cache.json`, les versions refusées (`dont-forget-update-dismissed.json`, seulement quand tu dis non), les sauvegardes de skills avant mise à jour, plus un dossier temporaire pendant un audit ou un clone git tardif (supprimé ensuite).
 - **La vérification elle-même n'écrit rien d'autre.** Le skill d'audit ne modifie quelque chose (plugin, outil, `~/.claude.json`) qu'après ton accord explicite, avec sauvegarde et mode d'emploi pour annuler. Jamais de `sudo`/administrateur, jamais d'exécution de code d'un dépôt.
 
 ### Pas de code malveillant : ne nous crois pas, vérifie
-Le plugin entier fait **environ 1 500 lignes de Python (bibliothèque standard uniquement, aucune dépendance à installer)**, un fichier de hook et un fichier de skill. Vérifie-le avec ce que tu veux, en deux minutes :
+Le plugin entier fait **environ 1 650 lignes de Python (bibliothèque standard uniquement, aucune dépendance à installer)**, un fichier de hook et un fichier de skill. Vérifie-le avec ce que tu veux, en deux minutes :
 
 ```bash
 # attendu : rien
@@ -164,6 +165,7 @@ Par défaut il cherche dans `~/.claude` (ou `$CLAUDE_CONFIG_DIR`), dans `~/.clau
   "ignore":      ["nom-du-skill-ou-plugin"],
   "backup_dir":  "D:/sauvegardes-skills",
   "git_dirs":    ["D:/mes-outils/un-clone"],
+  "programs":    {"un-outil": "", "D:/bin/x.exe": "owner/repo"},
   "claude_desktop": true,
   "global_tools": true,
   "lang":        "fr"
@@ -199,7 +201,7 @@ metadata:
 Un `metadata.source` est choisi par l'auteur du skill : le vérifier envoie donc une requête en lecture à l'hébergeur qu'il a nommé (git en https, ou un seul `GET` quand l'URL est un fichier `SKILL.md` sur un autre hôte).
 
 ## Serveurs MCP et clones git
-Chaque serveur MCP de chaque config lue (`~/.claude.json`, `.mcp.json`, `mcp_files`, Claude Desktop avec `"claude_desktop": true`) apparaît dans `--report` : à jour, en retard, ou `NON SUIVI` avec la raison. Aucune commande trouvée dans une config n'est exécutée.
+Chaque serveur MCP de chaque config lue (`~/.claude.json`, `.mcp.json`, `mcp_files`, Claude Desktop avec `"claude_desktop": true`) apparaît dans `--report` : à jour, en retard, ou `NON SUIVI` avec la raison. Aucune commande MCP trouvée dans une config n'est exécutée.
 
 | Lancé avec | Comparé à |
 |---|---|
@@ -212,6 +214,11 @@ Chaque serveur MCP de chaque config lue (`~/.claude.json`, `.mcp.json`, `mcp_fil
 Les serveurs livrés dans un plugin sont aussi dans le rapport, avec le nom du plugin, mais pas dans l'annonce au démarrage : seul l'auteur du plugin peut les mettre à jour.
 
 Un dossier d'un répertoire de skills qui a son propre `.git` (sans `PROVENANCE.txt`), et chaque dossier de `"git_dirs"`, est comparé à son `origin`. Avec des changements locaux, ou un filtre git à lui (jamais exécuté par la vérification), il est signalé mais pas installé automatiquement ; une mise à jour est une avance rapide jusqu'au commit audité, jamais un reset forcé. `"global_tools": true` ajoute `npm ls -g` et `pipx list` à `--report` (pas au démarrage).
+
+## Programmes installés à la main
+Un exécutable seul ne garde aucune trace de son origine. Si un hook ou la barre d'état de **ton propre** `settings.json` en lance un, la vérification le trouve, lit son dépôt GitHub dans le fichier (l'adresse qui porte le nom du programme) et compare sa version à la dernière publiée. Pour un autre programme, utilise `"programs"` : `{"nom ou chemin": "owner/repo"}`, ou `""` pour que le dépôt soit lu dans le fichier.
+
+C'est le seul cas où la vérification lance quelque chose qu'elle a trouvé : `<programme> --version`, une fois son dépôt connu. Les programmes nommés par les réglages d'un projet ne sont jamais lancés, et rien n'est pris dans le dossier courant. Les scripts, et les programmes déjà suivis par `uv`, sont laissés de côté.
 
 ## Quand quelque chose ne va pas, tu es prévenu
 Si un élément n'a pas pu être vérifié (hors ligne, limite GitHub, dépôt privé, serveur git lent), le début de session le dit une fois : *« 3 élément(s) n'ont pas pu être vérifiés (…). Détail : python check.py --report. Nouvel essai dans 1 h. »* Des serveurs qui ne répondent pas coûtent au plus ~12 s au démarrage (le hook est tué à 20 s) ; le résultat est mis en cache (12 h, ou 1 h s'il y a eu des erreurs).
@@ -234,7 +241,7 @@ Si un élément n'a pas pu être vérifié (hors ligne, limite GitHub, dépôt p
 Les autres alertes sont des appels `subprocess` (`git`, `gh auth token`, `uv tool list`), des « npx sans version » dans des exemples, et un fichier de config que le README t'invite à créer. Ce que le plugin lit vraiment (dont `~/.claude.json`) est listé dans [Ce qu'il lit et ce qu'il écrit](#ce-quil-lit-et-ce-quil-écrit). Ne nous crois pas sur parole : lance-le et lis les lignes.
 
 ## Tests
-`python tests/test_config.py`, `python tests/test_lock_sources.py`, `python tests/test_mcp_styles.py`, `python tests/test_versions.py`, `python tests/test_plugin_sources.py` et `python tests/test_plugin_extras.py` (hors ligne), `python tests/test_git_remote.py` (réseau pour sa seconde moitié), `python tests/test_uv_build_failure.py` (demande `uv`). Ils tournent sous Linux, Windows et macOS à chaque envoi ([résultats](https://github.com/AnarchyzR/dont-forget-update/actions/workflows/tests.yml)). L'usage quotidien s'est surtout fait sous Windows 11.
+`python tests/test_config.py`, `python tests/test_lock_sources.py`, `python tests/test_mcp_styles.py`, `python tests/test_versions.py`, `python tests/test_plugin_sources.py` `python tests/test_plugin_extras.py` et `python tests/test_programs.py` (hors ligne), `python tests/test_git_remote.py` (réseau pour sa seconde moitié), `python tests/test_uv_build_failure.py` (demande `uv`). Ils tournent sous Linux, Windows et macOS à chaque envoi ([résultats](https://github.com/AnarchyzR/dont-forget-update/actions/workflows/tests.yml)). L'usage quotidien s'est surtout fait sous Windows 11.
 
 ## Langue
 Anglais et français, choisis d'après le réglage `language` de Claude Code, sinon la langue du système. Pour forcer : `DONT_FORGET_UPDATE_LANG=en|fr` ou `"lang"` dans le fichier de config. Une autre langue ? Ajoute un bloc à la table `MSG` en haut de `scripts/check.py` (une quarantaine de phrases courtes) ; le skill d'audit répond dans la langue que tu parles à Claude.
